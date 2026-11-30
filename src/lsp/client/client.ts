@@ -1,6 +1,7 @@
 import * as messages from './messages';
 import * as signature from '../../providers/signature';
 import * as hover from '../../providers/hover';
+import * as namespaceQuickOpen from '../../providers/namespace-quick-open';
 import * as replWindowDoc from '../../repl-window/repl-window-doc';
 import * as vscode_lsp from 'vscode-languageclient/node';
 import * as defs from '../definitions';
@@ -195,6 +196,13 @@ export const createClient = (params: CreateClientParams): defs.LspClient => {
         },
         provideCodeActions(document, range, context, token, next) {
           return next(document, range, context, token);
+        },
+        async provideWorkspaceSymbols(query, token, next) {
+          const symbols = await next(query, token);
+          if (!symbols) {
+            return symbols;
+          }
+          return namespaceQuickOpen.normalizeLspWorkspaceSymbols(query, symbols);
         },
         provideCodeLenses: async (document, token, next): Promise<vscode.CodeLens[]> => {
           if (config.getConfig().referencesCodeLensEnabled) {

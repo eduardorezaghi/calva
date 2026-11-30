@@ -17,6 +17,7 @@ import * as content from './providers/content';
 import * as hover from './providers/hover';
 import * as definition from './providers/definition';
 import * as signature from './providers/signature';
+import * as namespaceQuickOpen from './providers/namespace-quick-open';
 import * as testRunner from './testRunner';
 import * as stateFlowView from './state-flow-view';
 import * as annotations from './providers/annotations';
@@ -709,6 +710,7 @@ async function activate(context: vscode.ExtensionContext) {
   }
 
   fiddleFiles.activate(context);
+  namespaceQuickOpen.activate(context);
 
   if (config.getConfig().autoStartRepl) {
     if (await connector.shouldAutoConnect()) {
