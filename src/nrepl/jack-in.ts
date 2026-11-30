@@ -19,6 +19,7 @@ import * as inspector from '../providers/inspector';
 import * as clientRegistry from './client-registry';
 import * as nReplWsServer from './nrepl-ws-server';
 import { parseDisconnectCommandOptions, planDisconnectCommand } from './disconnect-command';
+import { saveProjectJackInProfile } from './jack-in-profile-store';
 
 function resolveEnvVariables(entry: any): any {
   if (typeof entry === 'string') {
@@ -529,6 +530,7 @@ async function getJackInTerminalOptions(
       : {}),
     ...commandLineInfo.substitutions,
   };
+  saveProjectJackInProfile(projectRootUri.fsPath, projectConnectSequence, substitutions);
   const executable: string = projectConnectSequence.customJackInCommandLine
     ? substituteCustomCommandLinePlaceholders(
         projectConnectSequence.customJackInCommandLine,
@@ -764,7 +766,11 @@ export async function jackInCommand(options: {
 }) {
   const connectSequence = sequenceFromArg(options?.connectSequence);
   const decided = await state
-    .decideFlowRoot(connectTypes.ConnectType.JackIn, connectSequence, options?.disableAutoSelect)
+    .decideFlowRoot(
+      connectTypes.ConnectType.JackIn,
+      connectSequence,
+      options?.disableAutoSelect ?? !options?.connectSequence
+    )
     .catch(logRootDecisionError);
   if (!decided) {
     return;

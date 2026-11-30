@@ -27,7 +27,7 @@ export interface TestResult {
 
 // https://github.com/clojure-emacs/orchard/blob/febf8169675af1b11a8c00cfe1155ed40db8be42/src/orchard/query.clj#L10-L15
 export interface NamespaceQuery {
-  exactly: string[];
+  exactly?: string[];
   'project?'?: boolean;
   'load-project-ns?'?: boolean;
   'has-tests?'?: boolean;
