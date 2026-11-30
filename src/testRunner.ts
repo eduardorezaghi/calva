@@ -14,6 +14,7 @@ import {
   colorizeTimelineLine,
   compactFailureOutput,
   DiscoveredFlow,
+  findGeneratedPropertySpans,
   inferSuiteGroup,
   inferTestTags,
   parseDefflowLocations,
@@ -21,6 +22,13 @@ import {
 } from './test-runner-formatting';
 
 const diagnosticCollection = vscode.languages.createDiagnosticCollection('calva');
+
+// Theme-aware dark purple decoration for generated fixture properties (`:__generated*`, `"__generated*"`)
+// in VS Code Test Explorer side-by-side diffs (`vscode-test-data:`) and Calva REPL output.
+const generatedPropertyDecoration = vscode.window.createTextEditorDecorationType({
+  color: new vscode.ThemeColor('terminal.ansiMagenta'),
+  opacity: '0.78',
+});
 
 const SUITE_ID_PREFIX = 'suite:';
 
@@ -1261,6 +1269,45 @@ function initialize(controller: vscode.TestController): void {
       void scanner.scanWorkspace();
     }
   });
+
+  // Decorate generated properties (`:__generated*` / `"__generated*"`) in theme purple
+  // inside Test Explorer diff editors (`vscode-test-data`) and Calva REPL output.
+  const isDiffOrReplEditor = (ed: vscode.TextEditor): boolean =>
+    ed.document.uri.scheme === 'vscode-test-data' ||
+    outputWindow.isReplWindowDoc(ed.document) ||
+    ed.document.uri.path.endsWith('.calva-repl');
+
+  const applyGeneratedDecorations = (editor: vscode.TextEditor) => {
+    if (!isDiffOrReplEditor(editor)) {
+      return;
+    }
+    const text = editor.document.getText();
+    const spans = findGeneratedPropertySpans(text);
+    const ranges = spans.map(
+      (sp) =>
+        new vscode.Range(editor.document.positionAt(sp.start), editor.document.positionAt(sp.end))
+    );
+    editor.setDecorations(generatedPropertyDecoration, ranges);
+  };
+
+  vscode.window.onDidChangeVisibleTextEditors((editors) => {
+    editors.forEach(applyGeneratedDecorations);
+  });
+  let decoTimer: ReturnType<typeof setTimeout> | undefined;
+  vscode.workspace.onDidChangeTextDocument((ev) => {
+    const matching = vscode.window.visibleTextEditors.filter(
+      (ed) => ed.document === ev.document && isDiffOrReplEditor(ed)
+    );
+    if (matching.length === 0) {
+      return;
+    }
+    if (decoTimer) {
+      clearTimeout(decoTimer);
+    }
+    decoTimer = setTimeout(() => matching.forEach(applyGeneratedDecorations), 120);
+  });
+  vscode.window.visibleTextEditors.forEach(applyGeneratedDecorations);
+
   setTimeout(() => void scanner.scanWorkspace(), 500);
 }
 

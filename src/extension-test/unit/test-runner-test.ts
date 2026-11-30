@@ -8,6 +8,8 @@ import {
   cleanStepLabel,
   colorizeTimelineLine,
   compactFailureOutput,
+  findGeneratedPropertySpans,
+  highlightInlineCharDiff,
   inferSuiteGroup,
   inferTestTags,
   parseDefflowLocations,
@@ -294,23 +296,78 @@ describe('test runner formatting and discovery', () => {
       .toBe('Set available threshold — match? (foo_test.clj:44)');
   });
 
-  it('compacts verbose failure output around the first mismatch line', () => {
+  it('compacts verbose failure output around all mismatch hunks with vivid badges and inline char diffs', () => {
     const out = compactFailureOutput({
       type: 'fail',
-      ns: 'ns',
-      var: 't',
-      context: 'checks status',
-      message: '',
-      file: 'foo.clj',
-      line: 41,
+      ns: 'integration.diff-playground-test',
+      var: 'credit-everything-at-once',
+      context: '',
+      message: 'credit-everything-at-once -> all of the above in one expected value',
+      file: 'diff_playground_test.clj',
+      line: 118,
       index: 0,
-      actual:
-        '{:headers\n' +
-        '  {"H" "v"\n'.repeat(20) +
-        ' :status (mismatch (expected 200) (actual 404))}',
+      actual: [
+        '{:credit/closed-at',
+        ' (missing #nu/instant "2027-01-10T10:00:00Z"),',
+        ' :credit/type :__generated92915,',
+        ...Array.from({ length: 20 }, (_, idx) => ` :credit/pad-${idx} ${idx},`),
+        ' :credit/principal (mismatch (expected 1000) (actual 1000M)),',
+        ' :credit/customer-id (unexpected #uuid "6ab2bd2f-b05f-407c-ba9d-e9b6da34522a"),',
+        ' :credit/installments #{(missing #:credit.payment-plan.installment{:due-date #nu/date "2027-02-10"})}}',
+      ].join('\n'),
     });
+    expectLib.expect(out).toContain('MISSING');
+    expectLib.expect(out).toContain('MISMATCH');
+    expectLib.expect(out).toContain('UNEXPECTED');
     expectLib.expect(out).toContain('unchanged lines omitted');
-    expectLib.expect(out).toContain('(mismatch (expected 200) (actual 404))');
+    // Dim theme purple (\x1b[2;35m) on generated property context line
+    expectLib.expect(out).toContain('\x1b[2;35m :credit/type :__generated92915,\x1b[0m');
+    // Inline reverse highlight on the trailing M of 1000M
+    expectLib.expect(out).toContain('\x1b[1;7;31mM\x1b[0;31m');
+  });
+
+  it('compacts large unchanged spans in side-by-side cleanDiff while preserving all hunks', () => {
+    const bigActual = [
+      '{:credit/a 1,',
+      ...Array.from({ length: 35 }, (_, idx) => ` :credit/unchanged-${idx} ${idx},`),
+      ' :credit/status (mismatch (expected :settled) (actual :revolving)),',
+      ...Array.from({ length: 25 }, (_, idx) => ` :credit/tail-${idx} ${idx},`),
+      ' :credit/principal (mismatch (expected 1000) (actual 1000M))}',
+    ].join('\n');
+    const res = cleanDiff('', bigActual);
+    expectLib.expect(res.expected).toContain('unchanged lines');
+    expectLib.expect(res.expected).toContain(':credit/status :settled');
+    expectLib.expect(res.actual).toContain(':credit/status :revolving');
+    expectLib.expect(res.expected).toContain(':credit/principal 1000');
+    expectLib.expect(res.actual).toContain(':credit/principal 1000M');
+    expectLib.expect(res.expected.split('\n').length).toBeLessThan(20);
+  });
+
+  it('highlights single-char differences in look-alike UUIDs and dates', () => {
+    const { expectedAnsi, actualAnsi } = highlightInlineCharDiff(
+      '#uuid "6ab2bd2f-b05f-407c-ba9d-e9b6da34522b"',
+      '#uuid "6ab2bd2f-b05f-407c-ba9d-e9b6da34522a"'
+    );
+    expectLib.expect(expectedAnsi).toContain('\x1b[1;7;32mb\x1b[0;32m');
+    expectLib.expect(actualAnsi).toContain('\x1b[1;7;31ma\x1b[0;31m');
+  });
+
+  it('finds generated property spans for both generated keys and generated values', () => {
+    const sample = [
+      '{:credit/principal 1000M,',
+      ' :credit/type :__generated92915,',
+      ' :__generated11247 {:nested 123},',
+      ' :credit.tax/name "__generated42",',
+      ' :credit/status :credit.status/revolving}',
+    ].join('\n');
+    const spans = findGeneratedPropertySpans(sample).map((sp) => sample.slice(sp.start, sp.end));
+    expectLib
+      .expect(spans)
+      .toEqual([
+        ':credit/type :__generated92915',
+        ':__generated11247 {:nested 123}',
+        ':credit.tax/name "__generated42"',
+      ]);
   });
 
   it('colorizes state-timeline output markers', () => {
