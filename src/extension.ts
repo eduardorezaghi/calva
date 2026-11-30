@@ -18,6 +18,7 @@ import * as hover from './providers/hover';
 import * as definition from './providers/definition';
 import * as signature from './providers/signature';
 import * as testRunner from './testRunner';
+import * as stateFlowView from './state-flow-view';
 import * as annotations from './providers/annotations';
 import * as evaluate from './evaluate';
 import * as refresh from './refresh';
@@ -162,6 +163,7 @@ async function activate(context: vscode.ExtensionContext) {
   lsp.registerGlobally(clientProvider);
   context.subscriptions.push(testController);
   testRunner.initialize(testController);
+  stateFlowView.registerStateFlowView(context);
 
   cljsLib.setStateValue('analytics', new analyticsModule.Analytics(context));
   void state.analytics().logGA4Pageview('/start');

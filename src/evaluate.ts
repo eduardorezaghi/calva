@@ -19,6 +19,7 @@ import * as select from './select';
 import * as customSnippets from './custom-snippets';
 import * as output from './results-output/output';
 import * as inspector from './providers/inspector';
+import * as stateFlowView from './state-flow-view';
 import * as stringResult from './util/string-result';
 import * as highlightExtension from './highlight/src/extension';
 import * as flareHandler from './flare-handler';
@@ -272,6 +273,9 @@ function appendResult(
 ) {
   const { ns, replSessionType } = outputOptions;
   inspectorDataProvider.addItem(value, false, `[${replSessionType}] ${ns}`);
+  if (stateFlowView.getStateFlowViewProvider()?.isVisible()) {
+    stateFlowView.scheduleRefreshFromSession(undefined, 250);
+  }
   output.appendClojureEval(
     value,
     outputOptions,

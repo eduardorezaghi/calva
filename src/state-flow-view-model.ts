@@ -1,0 +1,543 @@
+export interface UiValueNode {
+  kind: 'map' | 'set' | 'vector' | 'seq' | 'scalar';
+  key?: string;
+  count?: number;
+  preview: string;
+  edn: string;
+  generated?: boolean;
+  truncated?: number | null;
+  children?: UiValueNode[];
+}
+
+export interface StateFlowDatomicDelta {
+  delta: number;
+  from: number;
+  to: number;
+}
+
+export interface StateFlowStepChanges {
+  clock?: { from?: string | null; to?: string | null };
+  datomic?: Record<string, StateFlowDatomicDelta>;
+  events?: string[];
+  state?: Record<string, { added?: string; from?: string; to?: string }>;
+}
+
+export interface StateFlowMatchRecord {
+  'ok?'?: boolean;
+  ok?: boolean;
+  loc?: string | null;
+  file?: string | null;
+  line?: number | null;
+  'elapsed-ms'?: number | null;
+  elapsedMs?: number | null;
+}
+
+export interface StateFlowStep {
+  idx: number;
+  flow: string;
+  loc?: string | null;
+  file?: string | null;
+  line?: number | null;
+  depth: number;
+  elapsedMs?: number | null;
+  changes?: StateFlowStepChanges | null;
+  matches?: StateFlowMatchRecord[];
+  stateAfter?: UiValueNode | null;
+}
+
+export interface StateFlowWorldSummary {
+  clock?: string | null;
+  datomic?: Record<string, number>;
+  systemKeys?: string[];
+  custom?: UiValueNode | null;
+}
+
+export interface StateFlowTimeline {
+  flow: string;
+  status?: 'pass' | 'fail' | 'error' | string;
+  mode?: string;
+  units?: number;
+  bootMs?: number | null;
+  totalMs?: number | null;
+  assertions?: { pass?: number; fail?: number };
+  cumulative?: StateFlowStepChanges | null;
+  finalState?: StateFlowWorldSummary | null;
+  steps?: StateFlowStep[];
+}
+
+export interface StateFlowReplState extends StateFlowWorldSummary {
+  testVar?: string | null;
+  staleCode?: boolean;
+}
+
+export interface StateFlowSnapshot {
+  watchEnabled?: boolean;
+  timeline?: StateFlowTimeline | null;
+  replState?: StateFlowReplState | null;
+}
+
+export type StateFlowNodeIcon =
+  | 'run-pass'
+  | 'run-fail'
+  | 'run-error'
+  | 'section-state'
+  | 'section-steps'
+  | 'section-repl'
+  | 'step'
+  | 'match-pass'
+  | 'match-fail'
+  | 'clock'
+  | 'datomic'
+  | 'event'
+  | 'event-warn'
+  | 'system'
+  | 'field'
+  | 'generated'
+  | 'collection'
+  | 'warning'
+  | 'info';
+
+export interface StateFlowNodeSpec {
+  id: string;
+  label: string;
+  description?: string;
+  tooltipEdn?: string;
+  tooltipHeader?: string;
+  icon: StateFlowNodeIcon;
+  collapsible: 'none' | 'collapsed' | 'expanded';
+  contextValue?: 'stateFlow.value' | 'stateFlow.step' | 'stateFlow.section';
+  file?: string | null;
+  line?: number | null;
+  edn?: string;
+  children?: StateFlowNodeSpec[];
+}
+
+/**
+ * Clojure expression evaluated via nREPL to fetch a bounded JSON snapshot of both
+ * `@cljdev.state-timeline/last-run` and `@cljdev.state-flow/state`.
+ * Uses `cljdev.state-timeline/ui-snapshot-json` when present (newest cljdev), and
+ * returns `"null"` cleanly when `cljdev` is not on the classpath.
+ */
+export const STATE_FLOW_SNAPSHOT_CLJ = `(try
+  (if-let [f (when-let [ns-obj (find-ns 'cljdev.state-timeline)]
+               (ns-resolve ns-obj 'ui-snapshot-json))]
+    (f)
+    (when-let [tl-ns (find-ns 'cljdev.state-timeline)]
+      (let [lr (some-> (ns-resolve tl-ns 'last-run) deref deref)
+            we (boolean (some-> (ns-resolve tl-ns 'watch-enabled?) deref deref))
+            esc (fn [s] (str "\\"" (-> (str s)
+                                      (clojure.string/replace "\\\\" "\\\\\\\\")
+                                      (clojure.string/replace "\\"" "\\\\\\"")
+                                      (clojure.string/replace "\\n" "\\\\n")
+                                      (clojure.string/replace "\\r" "\\\\r")
+                                      (clojure.string/replace "\\t" "\\\\t")) "\\""))
+            to-json (fn to-json [x]
+                      (cond
+                        (nil? x) "null"
+                        (boolean? x) (if x "true" "false")
+                        (number? x) (str x)
+                        (string? x) (esc x)
+                        (keyword? x) (esc (if (namespace x) (str (namespace x) "/" (name x)) (name x)))
+                        (map? x) (str "{" (clojure.string/join "," (map (fn [[k v]] (str (esc (if (keyword? k) (name k) (str k))) ":" (to-json v))) x)) "}")
+                        (coll? x) (str "[" (clojure.string/join "," (map to-json x)) "]")
+                        :else (esc (str x))))]
+        (to-json {:watchEnabled we
+                  :timeline (when lr
+                              {:flow (:flow lr)
+                               :status (some-> (:status lr) name)
+                               :mode (some-> (:mode lr) name)
+                               :bootMs (:boot-ms lr)
+                               :totalMs (:total-ms lr)
+                               :assertions (:assertions lr)
+                               :cumulative (:cumulative lr)
+                               :steps (mapv (fn [s]
+                                              {:idx (:idx s)
+                                               :flow (:flow s)
+                                               :loc (:loc s)
+                                               :depth (:depth s)
+                                               :elapsedMs (:elapsed-ms s)
+                                               :changes (:changes s)})
+                                            (:steps lr))})}))))
+  (catch Throwable _ nil))`;
+
+/**
+ * Parses the string value returned by nREPL `eval` of `STATE_FLOW_SNAPSHOT_CLJ`.
+ * nREPL returns a printed Clojure string literal (`"{\"watchEnabled\":...}"`) or `"nil"`.
+ */
+export function parseStateFlowSnapshotEvalResult(
+  evalValue: string | undefined | null
+): StateFlowSnapshot | null {
+  if (!evalValue) {
+    return null;
+  }
+  const trimmed = evalValue.trim();
+  if (!trimmed || trimmed === 'nil' || trimmed === 'null') {
+    return null;
+  }
+  try {
+    const first = JSON.parse(trimmed);
+    const obj = typeof first === 'string' ? JSON.parse(first) : first;
+    if (!obj || typeof obj !== 'object') {
+      return null;
+    }
+    return obj as StateFlowSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function buildValueNodes(node: UiValueNode, idPrefix: string): StateFlowNodeSpec[] {
+  const children: StateFlowNodeSpec[] = [];
+  for (let i = 0; i < (node.children?.length ?? 0); i++) {
+    const child = node.children[i];
+    const childId = `${idPrefix}/${i}`;
+    const isContainer = Boolean(child.children && child.children.length > 0);
+    const label = child.key ?? `#${i}`;
+    const isGen = Boolean(child.generated);
+    const baseDesc = isContainer
+      ? `${child.kind === 'map' ? '{' : child.kind === 'set' ? '#{' : '['}${
+          child.count ?? child.children.length
+        }${child.kind === 'map' ? '}' : child.kind === 'set' ? '}' : ']'} ${child.preview}`
+      : child.preview;
+    const description = isGen ? `[generated] ${baseDesc}` : baseDesc;
+
+    children.push({
+      id: childId,
+      label,
+      description,
+      tooltipHeader: isGen ? `${label} (generated fixture property)` : label,
+      tooltipEdn: child.edn || child.preview,
+      icon: isGen ? 'generated' : isContainer ? 'collection' : 'field',
+      collapsible: isContainer ? 'collapsed' : 'none',
+      contextValue: 'stateFlow.value',
+      edn: child.edn || child.preview,
+      children: isContainer ? buildValueNodes(child, childId) : undefined,
+    });
+  }
+  if (node.truncated && node.truncated > 0) {
+    children.push({
+      id: `${idPrefix}/truncated`,
+      label: `… ${node.truncated} more items`,
+      icon: 'info',
+      collapsible: 'none',
+    });
+  }
+  return children;
+}
+
+function buildWorldNodes(
+  world: StateFlowWorldSummary,
+  idPrefix: string,
+  datomicDeltas?: Record<string, StateFlowDatomicDelta>
+): StateFlowNodeSpec[] {
+  const nodes: StateFlowNodeSpec[] = [];
+
+  if (world.clock) {
+    nodes.push({
+      id: `${idPrefix}/clock`,
+      label: ':clock',
+      description: world.clock,
+      tooltipHeader: 'World Clock',
+      tooltipEdn: `#inst "${world.clock}"`,
+      icon: 'clock',
+      collapsible: 'none',
+      contextValue: 'stateFlow.value',
+      edn: `#inst "${world.clock}"`,
+    });
+  }
+
+  const dbEntries = Object.entries(world.datomic ?? {});
+  if (dbEntries.length > 0) {
+    const dbSummary = dbEntries
+      .map(([k, t]) => {
+        const d = datomicDeltas?.[k]?.delta;
+        return d && d > 0 ? `:${k} t=${t} (+${d}tx)` : `:${k} t=${t}`;
+      })
+      .join(' · ');
+    nodes.push({
+      id: `${idPrefix}/datomic`,
+      label: ':datomic',
+      description: dbSummary,
+      tooltipHeader: 'Datomic Basis-T',
+      tooltipEdn: dbSummary,
+      icon: 'datomic',
+      collapsible: dbEntries.length > 1 ? 'collapsed' : 'none',
+      children:
+        dbEntries.length > 1
+          ? dbEntries.map(([k, t]) => {
+              const d = datomicDeltas?.[k];
+              return {
+                id: `${idPrefix}/datomic/${k}`,
+                label: `:${k}`,
+                description: d ? `t=${t} (+${d.delta}tx: ${d.from}→${d.to})` : `t=${t}`,
+                icon: 'datomic' as const,
+                collapsible: 'none' as const,
+              };
+            })
+          : undefined,
+    });
+  }
+
+  const sysKeys = world.systemKeys ?? [];
+  if (sysKeys.length > 0) {
+    nodes.push({
+      id: `${idPrefix}/system`,
+      label: `:system (${sysKeys.length})`,
+      description:
+        sysKeys
+          .slice(0, 6)
+          .map((k) => `:${k}`)
+          .join(', ') + (sysKeys.length > 6 ? ', …' : ''),
+      tooltipHeader: `System Components (${sysKeys.length})`,
+      tooltipEdn: `[${sysKeys.map((k) => `:${k}`).join(' ')}]`,
+      icon: 'system',
+      collapsible: 'collapsed',
+      children: sysKeys.map((k) => ({
+        id: `${idPrefix}/system/${k}`,
+        label: `:${k}`,
+        icon: 'system' as const,
+        collapsible: 'none' as const,
+      })),
+    });
+  }
+
+  if (world.custom && world.custom.children && world.custom.children.length > 0) {
+    nodes.push(...buildValueNodes(world.custom, `${idPrefix}/custom`));
+  }
+
+  return nodes;
+}
+
+function buildStepDetailNodes(step: StateFlowStep, idPrefix: string): StateFlowNodeSpec[] {
+  const details: StateFlowNodeSpec[] = [];
+  const chg = step.changes;
+
+  if (chg?.clock) {
+    details.push({
+      id: `${idPrefix}/clock`,
+      label: 'clock',
+      description: `${chg.clock.from ?? 'unset'} → ${chg.clock.to ?? ''}`,
+      icon: 'clock',
+      collapsible: 'none',
+    });
+  }
+
+  if (chg?.datomic) {
+    for (const [svc, d] of Object.entries(chg.datomic)) {
+      details.push({
+        id: `${idPrefix}/datomic/${svc}`,
+        label: `datomic :${svc}`,
+        description: `+${d.delta}tx (${d.from}→${d.to})`,
+        icon: 'datomic',
+        collapsible: 'none',
+      });
+    }
+  }
+
+  if (chg?.events && chg.events.length > 0) {
+    chg.events.forEach((ev, idx) => {
+      const isHttpErr = /HTTP -> [45]\d\d/.test(ev);
+      details.push({
+        id: `${idPrefix}/event/${idx}`,
+        label: ev,
+        icon: isHttpErr ? 'event-warn' : 'event',
+        collapsible: 'none',
+        contextValue: 'stateFlow.value',
+        edn: ev,
+      });
+    });
+  }
+
+  if (chg?.state) {
+    for (const [k, sc] of Object.entries(chg.state)) {
+      const desc = sc.added !== undefined ? `= ${sc.added}` : `${sc.from ?? ''} → ${sc.to ?? ''}`;
+      details.push({
+        id: `${idPrefix}/state-diff/${k}`,
+        label: k,
+        description: desc,
+        tooltipHeader: `State mutation on ${k}`,
+        tooltipEdn: desc,
+        icon: 'field',
+        collapsible: 'none',
+        contextValue: 'stateFlow.value',
+        edn: sc.added ?? sc.to ?? desc,
+      });
+    }
+  }
+
+  if (step.matches && step.matches.length > 0) {
+    step.matches.forEach((m, idx) => {
+      const ok = Boolean(m['ok?'] ?? m.ok);
+      const ms = m['elapsed-ms'] ?? m.elapsedMs;
+      details.push({
+        id: `${idPrefix}/match/${idx}`,
+        label: ok ? '✓ match?' : '✗ MISMATCH',
+        description: [m.loc, ms !== undefined && ms !== null ? `[${ms}ms]` : '']
+          .filter(Boolean)
+          .join(' '),
+        icon: ok ? 'match-pass' : 'match-fail',
+        collapsible: 'none',
+        contextValue: 'stateFlow.step',
+        file: m.file ?? null,
+        line: m.line ?? null,
+      });
+    });
+  }
+
+  if (step.stateAfter && step.stateAfter.children && step.stateAfter.children.length > 0) {
+    details.push({
+      id: `${idPrefix}/state-after`,
+      label: `State snapshot (${step.stateAfter.count ?? step.stateAfter.children.length} keys)`,
+      description: step.stateAfter.preview,
+      tooltipHeader: `Accumulated state after "${step.flow}"`,
+      tooltipEdn: step.stateAfter.edn,
+      icon: 'section-state',
+      collapsible: 'collapsed',
+      contextValue: 'stateFlow.value',
+      edn: step.stateAfter.edn,
+      children: buildValueNodes(step.stateAfter, `${idPrefix}/state-after`),
+    });
+  }
+
+  return details;
+}
+
+function summarizeStepBadge(step: StateFlowStep): string {
+  const parts: string[] = [];
+  if (step.loc) {
+    parts.push(step.loc);
+  }
+  if (step.elapsedMs !== undefined && step.elapsedMs !== null) {
+    parts.push(`${step.elapsedMs}ms`);
+  }
+  const db = step.changes?.datomic;
+  if (db) {
+    const totalTx = Object.values(db).reduce((sum, d) => sum + (d.delta || 0), 0);
+    if (totalTx > 0) {
+      parts.push(`+${totalTx}tx`);
+    }
+  }
+  const fails = (step.matches ?? []).filter((m) => !(m['ok?'] ?? m.ok)).length;
+  if (fails > 0) {
+    parts.push(`${fails}✗`);
+  }
+  return parts.join(' · ');
+}
+
+export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlowNodeSpec[] {
+  if (!snapshot || (!snapshot.timeline && !snapshot.replState)) {
+    return [];
+  }
+
+  const roots: StateFlowNodeSpec[] = [];
+
+  if (snapshot.timeline) {
+    const tl = snapshot.timeline;
+    const pass = tl.assertions?.pass ?? 0;
+    const fail = tl.assertions?.fail ?? 0;
+    const status = tl.status ?? (fail > 0 ? 'fail' : 'pass');
+    const totalTx = Object.values(tl.cumulative?.datomic ?? {}).reduce(
+      (sum, d) => sum + (d.delta || 0),
+      0
+    );
+    const metaParts = [
+      status.toUpperCase(),
+      `${pass}✓${fail > 0 ? ` ${fail}✗` : ''}`,
+      tl.totalMs !== undefined && tl.totalMs !== null ? `${tl.totalMs}ms` : '',
+      totalTx > 0 ? `+${totalTx}tx` : '',
+    ].filter(Boolean);
+
+    const runChildren: StateFlowNodeSpec[] = [];
+
+    // 1. Accumulated World State (like Python Debugger "Variables")
+    if (tl.finalState) {
+      const worldChildren = buildWorldNodes(
+        tl.finalState,
+        'timeline/state',
+        tl.cumulative?.datomic
+      );
+      if (worldChildren.length > 0) {
+        runChildren.push({
+          id: 'timeline/state',
+          label: 'Accumulated State',
+          description: `${tl.finalState.custom?.count ?? 0} user keys · ${
+            tl.finalState.systemKeys?.length ?? 0
+          } components`,
+          icon: 'section-state',
+          collapsible: 'expanded',
+          contextValue: 'stateFlow.section',
+          children: worldChildren,
+        });
+      }
+    }
+
+    // 2. Flow Stack & Mutations (like Python Debugger "Call Stack")
+    const steps = (tl.steps ?? []).filter((s) => s.depth > 1 || (tl.steps?.length ?? 0) === 1);
+    if (steps.length > 0) {
+      runChildren.push({
+        id: 'timeline/steps',
+        label: `Flow Stack (${steps.length} steps)`,
+        description: tl.bootMs ? `boot ${tl.bootMs}ms` : undefined,
+        icon: 'section-steps',
+        collapsible: 'expanded',
+        contextValue: 'stateFlow.section',
+        children: steps.map((step) => {
+          const stepId = `timeline/step/${step.idx}`;
+          const details = buildStepDetailNodes(step, stepId);
+          const indent = '  '.repeat(Math.max(0, step.depth - 2));
+          const hasFail = (step.matches ?? []).some((m) => !(m['ok?'] ?? m.ok));
+          return {
+            id: stepId,
+            label: `${indent}${step.flow}`,
+            description: summarizeStepBadge(step),
+            tooltipHeader: step.flow,
+            tooltipEdn: step.stateAfter?.edn,
+            icon: hasFail ? 'match-fail' : 'step',
+            collapsible: details.length > 0 ? (hasFail ? 'expanded' : 'collapsed') : 'none',
+            contextValue: 'stateFlow.step',
+            file: step.file ?? null,
+            line: step.line ?? null,
+            children: details.length > 0 ? details : undefined,
+          };
+        }),
+      });
+    }
+
+    roots.push({
+      id: 'timeline/root',
+      label: tl.flow || 'Last defflow',
+      description: metaParts.join(' · '),
+      icon: status === 'pass' ? 'run-pass' : status === 'error' ? 'run-error' : 'run-fail',
+      collapsible: 'expanded',
+      contextValue: 'stateFlow.section',
+      children: runChildren,
+    });
+  }
+
+  // 3. Interactive REPL State (@cljdev.state-flow/state from nu/reset-state! & nu/run-flows!)
+  if (snapshot.replState) {
+    const rs = snapshot.replState;
+    const replChildren: StateFlowNodeSpec[] = [];
+    if (rs.staleCode) {
+      replChildren.push({
+        id: 'repl/stale',
+        label: 'Stale code detected',
+        description: 'Run (nu/refresh-and-reset!) to sync REPL state',
+        icon: 'warning',
+        collapsible: 'none',
+      });
+    }
+    replChildren.push(...buildWorldNodes(rs, 'repl/state'));
+    roots.push({
+      id: 'repl/root',
+      label: 'Interactive REPL State',
+      description: rs.testVar ? rs.testVar.replace(/^#'/, '') : '@cljdev.state-flow/state',
+      icon: 'section-repl',
+      collapsible: 'expanded',
+      contextValue: 'stateFlow.section',
+      children: replChildren,
+    });
+  }
+
+  return roots;
+}

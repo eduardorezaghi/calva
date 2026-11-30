@@ -8,6 +8,7 @@ import * as namespace from './namespace';
 import * as replSession from './nrepl/repl-session';
 import * as getText from './util/get-text';
 import * as output from './results-output/output';
+import * as stateFlowView from './state-flow-view';
 import {
   cleanDiff,
   cleanStepLabel,
@@ -479,6 +480,7 @@ async function reportTests(
     if (ownsRun && run) {
       run.end();
     }
+    stateFlowView.scheduleRefreshFromSession(session, 100);
   }
 }
 

@@ -1,0 +1,144 @@
+import * as expectLib from 'expect';
+import {
+  buildStateFlowTree,
+  parseStateFlowSnapshotEvalResult,
+  StateFlowSnapshot,
+} from '../../state-flow-view-model';
+
+describe('state-flow sidebar view model', () => {
+  it('parses double-encoded JSON returned by nREPL eval', () => {
+    const payload: StateFlowSnapshot = {
+      watchEnabled: true,
+      timeline: {
+        flow: 'credit-scalar-mismatch',
+        status: 'fail',
+        totalMs: 42,
+        assertions: { pass: 2, fail: 1 },
+        steps: [],
+      },
+      replState: null,
+    };
+    const nreplPrinted = JSON.stringify(JSON.stringify(payload));
+    const parsed = parseStateFlowSnapshotEvalResult(nreplPrinted);
+    expectLib.expect(parsed?.watchEnabled).toBe(true);
+    expectLib.expect(parsed?.timeline?.flow).toBe('credit-scalar-mismatch');
+    expectLib.expect(parseStateFlowSnapshotEvalResult('nil')).toBeNull();
+    expectLib.expect(parseStateFlowSnapshotEvalResult(undefined)).toBeNull();
+  });
+
+  it('builds accumulated state, flow stack mutations, generated property markers, and REPL state', () => {
+    const snapshot: StateFlowSnapshot = {
+      watchEnabled: false,
+      timeline: {
+        flow: 'set-custom-available-threshold-happy-path-test',
+        status: 'fail',
+        bootMs: 2114,
+        totalMs: 102,
+        assertions: { pass: 2, fail: 4 },
+        cumulative: {
+          datomic: { system: { delta: 6, from: 1012, to: 1018 } },
+        },
+        finalState: {
+          clock: '2026-10-23T10:00:00Z',
+          datomic: { system: 1018 },
+          systemKeys: ['clock', 'datomic', 'kafka'],
+          custom: {
+            kind: 'map',
+            count: 1,
+            preview: '{:credit {...}}',
+            edn: '{:credit {:credit/principal 1000M :credit/type :__generated92915}}',
+            children: [
+              {
+                kind: 'map',
+                key: ':credit',
+                count: 2,
+                preview: '{:credit/principal 1000M, :credit/type :__generated92915}',
+                edn: '{:credit/principal 1000M, :credit/type :__generated92915}',
+                generated: false,
+                children: [
+                  {
+                    kind: 'scalar',
+                    key: ':credit/principal',
+                    preview: '1000M',
+                    edn: '1000M',
+                    generated: false,
+                  },
+                  {
+                    kind: 'scalar',
+                    key: ':credit/type',
+                    preview: ':__generated92915',
+                    edn: ':__generated92915',
+                    generated: true,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        steps: [
+          {
+            idx: 0,
+            flow: 'Set available threshold to custom amount',
+            loc: 'threshold_test.clj:30',
+            file: 'threshold_test.clj',
+            line: 30,
+            depth: 2,
+            elapsedMs: 5,
+            changes: {
+              datomic: { system: { delta: 3, from: 1015, to: 1018 } },
+              events: ['HTTP PUT /api/v1/accounts/:id/custom', 'HTTP -> 404'],
+            },
+            matches: [
+              {
+                'ok?': false,
+                loc: 'threshold_test.clj:41',
+                file: 'threshold_test.clj',
+                line: 41,
+                'elapsed-ms': 1,
+              },
+            ],
+          },
+        ],
+      },
+      replState: {
+        testVar: "#'integration.diff-playground-test/credit-scalar-mismatch",
+        staleCode: true,
+        clock: '2026-10-23T10:00:00Z',
+        datomic: { system: 1012 },
+        systemKeys: ['clock'],
+        custom: null,
+      },
+    };
+
+    const roots = buildStateFlowTree(snapshot);
+    expectLib.expect(roots.length).toBe(2);
+
+    const tlRoot = roots[0];
+    expectLib.expect(tlRoot.label).toBe('set-custom-available-threshold-happy-path-test');
+    expectLib.expect(tlRoot.icon).toBe('run-fail');
+    expectLib.expect(tlRoot.description).toContain('FAIL');
+    expectLib.expect(tlRoot.description).toContain('+6tx');
+
+    const accState = tlRoot.children?.[0];
+    expectLib.expect(accState?.label).toBe('Accumulated State');
+    const creditNode = accState?.children?.find((c) => c.label === ':credit');
+    expectLib.expect(creditNode?.children?.map((c) => [c.label, c.icon])).toEqual([
+      [':credit/principal', 'field'],
+      [':credit/type', 'generated'],
+    ]);
+    expectLib.expect(creditNode?.children?.[1].description).toContain('[generated]');
+
+    const flowStack = tlRoot.children?.[1];
+    expectLib.expect(flowStack?.label).toBe('Flow Stack (1 steps)');
+    const step0 = flowStack?.children?.[0];
+    expectLib.expect(step0?.icon).toBe('match-fail');
+    expectLib.expect(step0?.file).toBe('threshold_test.clj');
+    expectLib.expect(step0?.line).toBe(30);
+    expectLib.expect(step0?.children?.some((c) => c.icon === 'event-warn')).toBe(true);
+    expectLib.expect(step0?.children?.some((c) => c.icon === 'match-fail')).toBe(true);
+
+    const replRoot = roots[1];
+    expectLib.expect(replRoot.label).toBe('Interactive REPL State');
+    expectLib.expect(replRoot.children?.[0].icon).toBe('warning');
+  });
+});

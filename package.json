@@ -97,6 +97,10 @@
         "view": "workbench.debug.welcome",
         "contents": "NB: Run and Debug and launch.json aren't used for Clojure.\n\nCalva's Clojure debugger starts when code you evaluate reaches a breakpoint, which can be a `#break` in the code, a function you instrumented for debugging, or a breakpoint you set in the gutter of a .clj or .cljc file. These take effect once you have evaluated the form containing the breakpoint.\n[Read about Calva's debugger](https://calva.io/debugger/)",
         "when": "calva:activated"
+      },
+      {
+        "view": "calva.stateFlow",
+        "contents": "Run any `defflow` test or evaluate `(nu/reset-state!)` / `(nu/run-flows!)` to inspect the accumulated State-Flow monad state and per-step mutations.\n[Refresh State](command:calva.stateFlow.refresh)"
       }
     ],
     "languages": [
@@ -2992,6 +2996,34 @@
       },
       {
         "category": "Calva",
+        "command": "calva.stateFlow.refresh",
+        "title": "State-Flow: Refresh Accumulated State",
+        "shortTitle": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.stateFlow.toggleWatch",
+        "title": "State-Flow: Toggle Live Timeline Stream",
+        "shortTitle": "Toggle Live Timeline",
+        "icon": "$(eye)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.stateFlow.clear",
+        "title": "State-Flow: Clear State View",
+        "shortTitle": "Clear",
+        "icon": "$(clear-all)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.stateFlow.copyEdn",
+        "title": "State-Flow: Copy Value as EDN",
+        "shortTitle": "Copy EDN",
+        "icon": "$(copy)"
+      },
+      {
+        "category": "Calva",
         "command": "calva.addToInspector",
         "title": "Add Selection or Current Form to Inspector",
         "icon": "$(inspect)"
@@ -4475,6 +4507,21 @@
           "command": "calva.clearInspector",
           "when": "view == calva.inspector",
           "group": "navigation@2"
+        },
+        {
+          "command": "calva.stateFlow.refresh",
+          "when": "view == calva.stateFlow",
+          "group": "navigation@1"
+        },
+        {
+          "command": "calva.stateFlow.toggleWatch",
+          "when": "view == calva.stateFlow",
+          "group": "navigation@2"
+        },
+        {
+          "command": "calva.stateFlow.clear",
+          "when": "view == calva.stateFlow",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -4492,6 +4539,11 @@
           "command": "calva.clearInspectorItem",
           "when": "view == calva.inspector && viewItem =~ /inspectable|raw/",
           "group": "inline@4"
+        },
+        {
+          "command": "calva.stateFlow.copyEdn",
+          "when": "view == calva.stateFlow && viewItem == stateFlow.value",
+          "group": "inline@1"
         }
       ]
     },
@@ -4530,6 +4582,14 @@
           "name": "Flare",
           "type": "webview",
           "icon": "assets/images/calva-symbol-white.svg"
+        }
+      ],
+      "test": [
+        {
+          "id": "calva.stateFlow",
+          "name": "State-Flow State",
+          "icon": "assets/images/calva-symbol-white.svg",
+          "when": "calva:activated"
         }
       ]
     },
