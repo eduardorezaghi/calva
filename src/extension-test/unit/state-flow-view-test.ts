@@ -244,4 +244,104 @@ describe('state-flow sidebar view model', () => {
     expectLib.expect(step0?.children?.some((c) => c.icon === 'event-warn')).toBe(true);
     expectLib.expect(step0?.children?.some((c) => c.icon === 'match-fail')).toBe(true);
   });
+
+  it('merges runtime component activity (persisted entities, Kafka messages, HTTP exchanges) into component groups', () => {
+    const roots = buildStateFlowTree({
+      watchEnabled: false,
+      timeline: {
+        flow: 'payment-simulation-with-two-allocation-thresholds',
+        status: 'pass',
+        totalMs: 305,
+        assertions: { pass: 12, fail: 0 },
+        finalState: {
+          systemKeys: ['clock', 'datomic', 'producer', 'servlet'],
+        },
+        activity: {
+          datastore: {
+            kind: 'map',
+            count: 2,
+            preview: 'persisted #1 :credit, persisted #2 :charge',
+            edn: '[]',
+            children: [
+              {
+                kind: 'map',
+                key: 'persisted #1 :credit',
+                component: 'datastore',
+                source: 'datomic tx',
+                preview: '{:credit/principal 100M}',
+                edn: '{:credit/principal 100M}',
+              },
+              {
+                kind: 'map',
+                key: 'persisted #2 :charge',
+                component: 'datastore',
+                source: 'datomic tx',
+                preview: '{:charge/total-amount 100M}',
+                edn: '{:charge/total-amount 100M}',
+              },
+            ],
+          },
+          kafka: {
+            kind: 'map',
+            count: 1,
+            preview: 'produced :credit.core/credit-events (2)',
+            edn: '[]',
+            children: [
+              {
+                kind: 'vector',
+                key: 'produced :credit.core/credit-events (2)',
+                component: 'kafka',
+                source: 'kafka producer',
+                preview: '[{:operations [...]}]',
+                edn: '[{:operations [...]}]',
+              },
+            ],
+          },
+          http: {
+            kind: 'map',
+            count: 1,
+            preview: 'POST /api/commands → 200',
+            edn: '[]',
+            children: [
+              {
+                kind: 'map',
+                key: 'POST /api/commands → 200',
+                component: 'http',
+                source: 'servlet',
+                preview: '{:status 200}',
+                edn: '{:status 200}',
+              },
+            ],
+          },
+        },
+        bindings: {
+          kind: 'map',
+          count: 1,
+          preview: 'persisted-command',
+          edn: '{}',
+          children: [
+            {
+              kind: 'scalar',
+              key: 'persisted-command',
+              component: 'datastore',
+              preview: 'nil',
+              edn: 'nil',
+            },
+          ],
+        },
+      },
+      replState: null,
+    });
+
+    const tlRoot = roots[0];
+    const ds = tlRoot.children?.find((c) => c.id === 'timeline/bindings/datastore');
+    expectLib.expect(ds?.label).toBe('Datomic (3)');
+    expectLib
+      .expect(ds?.children?.map((c) => c.label))
+      .toEqual(['persisted #1 :credit', 'persisted #2 :charge', 'persisted-command']);
+    const kf = tlRoot.children?.find((c) => c.id === 'timeline/bindings/kafka');
+    expectLib.expect(kf?.label).toBe('Kafka / Messages (1)');
+    const ht = tlRoot.children?.find((c) => c.id === 'timeline/bindings/http');
+    expectLib.expect(ht?.label).toBe('HTTP / Servlet (1)');
+  });
 });

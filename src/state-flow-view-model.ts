@@ -57,6 +57,12 @@ export interface StateFlowWorldSummary {
   custom?: UiValueNode | null;
 }
 
+export interface StateFlowComponentActivity {
+  datastore?: UiValueNode | null;
+  kafka?: UiValueNode | null;
+  http?: UiValueNode | null;
+}
+
 export interface StateFlowTimeline {
   flow: string;
   status?: 'pass' | 'fail' | 'error' | string;
@@ -67,6 +73,7 @@ export interface StateFlowTimeline {
   assertions?: { pass?: number; fail?: number };
   cumulative?: StateFlowStepChanges | null;
   bindings?: UiValueNode | null;
+  activity?: StateFlowComponentActivity | null;
   finalState?: StateFlowWorldSummary | null;
   steps?: StateFlowStep[];
 }
@@ -84,6 +91,7 @@ export interface StateFlowReplState extends StateFlowWorldSummary {
   testVar?: string | null;
   staleCode?: boolean;
   bindings?: UiValueNode | null;
+  activity?: StateFlowComponentActivity | null;
   replSteps?: StateFlowReplStep[];
 }
 
@@ -272,25 +280,31 @@ export function inferFallbackComponent(node: UiValueNode): BindingComponent {
   return 'fixture';
 }
 
-function buildGroupedBindingNodes(
-  bindings: UiValueNode,
+function buildGroupedComponentNodes(
+  bindings: UiValueNode | null | undefined,
+  activity: StateFlowComponentActivity | null | undefined,
   idPrefix: string,
   systemKeys: string[] = []
 ): StateFlowNodeSpec[] {
-  const children = bindings.children ?? [];
-  if (children.length === 0) {
-    return [];
-  }
-
   const buckets: Record<BindingComponent, UiValueNode[]> = {
-    datastore: [],
-    kafka: [],
-    http: [],
+    datastore: [...(activity?.datastore?.children ?? [])],
+    kafka: [...(activity?.kafka?.children ?? [])],
+    http: [...(activity?.http?.children ?? [])],
     config: [],
     fixture: [],
   };
-  for (const child of children) {
+  for (const child of bindings?.children ?? []) {
     buckets[inferFallbackComponent(child)].push(child);
+  }
+
+  const totalCount =
+    buckets.datastore.length +
+    buckets.kafka.length +
+    buckets.http.length +
+    buckets.config.length +
+    buckets.fixture.length;
+  if (totalCount === 0) {
+    return [];
   }
 
   const hasSideEffects =
@@ -708,11 +722,17 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
         collapsible: 'none',
       });
     }
-    if (rs.bindings && rs.bindings.children && rs.bindings.children.length > 0) {
-      replChildren.push(...buildGroupedBindingNodes(rs.bindings, 'repl/bindings', rs.systemKeys));
-    }
+    replChildren.push(
+      ...buildGroupedComponentNodes(rs.bindings, rs.activity, 'repl/bindings', rs.systemKeys)
+    );
     const worldNodes = buildWorldNodes(rs, 'repl/state');
     if (worldNodes.length > 0) {
+      const hasAnyComp = Boolean(
+        rs.bindings?.children?.length ||
+          rs.activity?.datastore?.children?.length ||
+          rs.activity?.kafka?.children?.length ||
+          rs.activity?.http?.children?.length
+      );
       replChildren.push({
         id: 'repl/world',
         label: 'World State',
@@ -720,7 +740,7 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
           rs.systemKeys?.length ?? 0
         } components`,
         icon: 'section-state',
-        collapsible: rs.bindings?.children?.length ? 'collapsed' : 'expanded',
+        collapsible: hasAnyComp ? 'collapsed' : 'expanded',
         contextValue: 'stateFlow.section',
         children: worldNodes,
       });
@@ -772,11 +792,15 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
 
     const runChildren: StateFlowNodeSpec[] = [];
 
-    // 1. Bound Vars grouped by component (Datomic/DynamoDB, Kafka, HTTP, Config, Fixtures)
-    if (tl.bindings && tl.bindings.children && tl.bindings.children.length > 0) {
-      runChildren.push(
-        ...buildGroupedBindingNodes(tl.bindings, 'timeline/bindings', tl.finalState?.systemKeys)
-      );
+    // 1. Accumulated component data (persisted Datomic/Dynamo entities, Kafka messages, HTTP calls) + bound vars
+    const compGroups = buildGroupedComponentNodes(
+      tl.bindings,
+      tl.activity,
+      'timeline/bindings',
+      tl.finalState?.systemKeys
+    );
+    if (compGroups.length > 0) {
+      runChildren.push(...compGroups);
     }
 
     // 2. Accumulated World State (like Python Debugger "Variables")
@@ -794,7 +818,7 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
             tl.finalState.systemKeys?.length ?? 0
           } components`,
           icon: 'section-state',
-          collapsible: tl.bindings?.children?.length ? 'collapsed' : 'expanded',
+          collapsible: compGroups.length > 0 ? 'collapsed' : 'expanded',
           contextValue: 'stateFlow.section',
           children: worldChildren,
         });
