@@ -2,6 +2,7 @@ import * as expectLib from 'expect';
 import {
   buildStateFlowTree,
   datastoreGroupLabel,
+  messagingGroupLabel,
   parseStateFlowSnapshotEvalResult,
   StateFlowSnapshot,
 } from '../../state-flow-view-model';
@@ -218,7 +219,17 @@ describe('state-flow sidebar view model', () => {
 
     expectLib.expect(datastoreGroupLabel(['clock', 'dynamodb'])).toBe('DynamoDB');
     expectLib.expect(datastoreGroupLabel(['datomic', 'dynamodb'])).toBe('Datomic / DynamoDB');
+    expectLib.expect(datastoreGroupLabel(['app.db/sqlite', 'app.mq/rabbitmq'])).toBe('SQLite');
+    expectLib.expect(datastoreGroupLabel(['app.db/postgresql', 'sqs'])).toBe('PostgreSQL');
+    expectLib.expect(datastoreGroupLabel(['app.db/xtdb', 'app.queue/rq'])).toBe('XTDB');
+    expectLib.expect(datastoreGroupLabel(['eventstoredb'])).toBe('EventStoreDB');
     expectLib.expect(datastoreGroupLabel(['clock', 'http'])).toBe('Datastore');
+
+    expectLib.expect(messagingGroupLabel(['app.mq/rabbitmq'])).toBe('RabbitMQ');
+    expectLib.expect(messagingGroupLabel(['app.queue/sqs'])).toBe('Amazon SQS');
+    expectLib.expect(messagingGroupLabel(['app.queue/rq'])).toBe('RQ');
+    expectLib.expect(messagingGroupLabel(['rabbitmq', 'sqs'])).toBe('RabbitMQ / Amazon SQS');
+    expectLib.expect(messagingGroupLabel(['producer', 'consumer'])).toBe('Kafka / Messages');
 
     const tlRoot = roots[1];
     expectLib.expect(tlRoot.label).toBe('set-custom-available-threshold-happy-path-test');

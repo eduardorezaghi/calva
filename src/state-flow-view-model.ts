@@ -218,30 +218,74 @@ export function parseStateFlowSnapshotEvalResult(
 export function datastoreGroupLabel(systemKeys: string[] = []): string {
   const lower = systemKeys.map((k) => k.toLowerCase());
   const stores: string[] = [];
+  const add = (label: string) => {
+    if (!stores.includes(label)) {
+      stores.push(label);
+    }
+  };
   if (lower.some((k) => k.includes('datomic'))) {
-    stores.push('Datomic');
+    add('Datomic');
   }
   if (lower.some((k) => k.includes('dynamo'))) {
-    stores.push('DynamoDB');
+    add('DynamoDB');
+  }
+  if (lower.some((k) => k.includes('sqlite'))) {
+    add('SQLite');
+  }
+  if (lower.some((k) => k.includes('postgres'))) {
+    add('PostgreSQL');
+  }
+  if (lower.some((k) => k.includes('xtdb') || k.includes('crux'))) {
+    add('XTDB');
+  }
+  if (lower.some((k) => k.includes('eventstore'))) {
+    add('EventStoreDB');
   }
   if (
-    lower.some((k) => k.includes('postgres') || k === 'sql' || k === 'jdbc' || k.includes('hikari'))
+    stores.length === 0 &&
+    lower.some((k) => /(?:^|[./-])(?:sql|jdbc|hikari)(?:$|[./-])/.test(k))
   ) {
-    stores.push('SQL');
+    add('SQL');
   }
-  if (lower.some((k) => k.includes('redis'))) {
-    stores.push('Redis');
+  if (lower.some((k) => /(?:^|[./-])redis(?:$|[./-])/.test(k))) {
+    add('Redis');
   }
   if (lower.some((k) => k.includes('mongo'))) {
-    stores.push('MongoDB');
+    add('MongoDB');
   }
   if (lower.some((k) => k.includes('cassandra'))) {
-    stores.push('Cassandra');
+    add('Cassandra');
   }
-  if (stores.length > 0) {
-    return stores.join(' / ');
+  return stores.length > 0 ? stores.join(' / ') : 'Datastore';
+}
+
+export function messagingGroupLabel(systemKeys: string[] = []): string {
+  const lower = systemKeys.map((k) => k.toLowerCase());
+  const queues: string[] = [];
+  const add = (label: string) => {
+    if (!queues.includes(label)) {
+      queues.push(label);
+    }
+  };
+  if (lower.some((k) => k.includes('kafka') || k.includes('producer') || k.includes('consumer'))) {
+    add('Kafka');
   }
-  return 'Datastore';
+  if (lower.some((k) => k.includes('rabbitmq') || k.includes('amqp') || k.includes('langohr'))) {
+    add('RabbitMQ');
+  }
+  if (lower.some((k) => /(?:^|[./-])sqs(?:$|[./-])/.test(k) || k.includes('aws-sqs'))) {
+    add('Amazon SQS');
+  }
+  if (lower.some((k) => /(?:^|[./-])rq(?:$|[./-])/.test(k) || k.includes('redis-queue'))) {
+    add('RQ');
+  }
+  if (lower.some((k) => /(?:^|[./-])nats(?:$|[./-])/.test(k))) {
+    add('NATS');
+  }
+  if (queues.length === 0) {
+    return 'Messages';
+  }
+  return queues.length === 1 && queues[0] === 'Kafka' ? 'Kafka / Messages' : queues.join(' / ');
 }
 
 export function inferFallbackComponent(node: UiValueNode): BindingComponent {
@@ -314,10 +358,15 @@ function buildGroupedComponentNodes(
     buckets.config.length > 0;
 
   const lowerSys = systemKeys.map((k) => k.toLowerCase());
-  const hasKafkaSys = lowerSys.some(
-    (k) => k.includes('kafka') || k.includes('producer') || k.includes('consumer')
+  const hasHttpSys = lowerSys.some(
+    (k) =>
+      k === 'servlet' ||
+      k === 'http' ||
+      k === 'webapp' ||
+      k.endsWith('/http') ||
+      k.endsWith('/api') ||
+      k.endsWith('/servlet')
   );
-  const hasHttpSys = lowerSys.some((k) => k === 'servlet' || k === 'http' || k === 'webapp');
 
   const specs: {
     key: BindingComponent;
@@ -333,7 +382,7 @@ function buildGroupedComponentNodes(
     },
     {
       key: 'kafka',
-      label: hasKafkaSys ? 'Kafka / Messages' : 'Messages',
+      label: messagingGroupLabel(systemKeys),
       icon: 'kafka',
       defaultExpanded: true,
     },
