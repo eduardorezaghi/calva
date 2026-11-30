@@ -974,7 +974,17 @@ export class NReplSession {
         'var-query': query,
       };
       if (this.supports(msg.op)) {
-        this.messageHandlers[id] = resultHandler(resolve, reject);
+        this.addRunningID(id);
+        this.messageHandlers[id] = resultHandler(
+          (res) => {
+            this.removeRunningID(id);
+            resolve(res);
+          },
+          (err) => {
+            this.removeRunningID(id);
+            reject(err);
+          }
+        );
         this.client.write(msg);
       } else {
         log(msg, Direction.ClientToServerNotSupported);

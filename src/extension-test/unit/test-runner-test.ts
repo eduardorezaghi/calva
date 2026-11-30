@@ -8,6 +8,8 @@ import {
   cleanStepLabel,
   colorizeTimelineLine,
   compactFailureOutput,
+  inferSuiteGroup,
+  inferTestTags,
   parseDefflowLocations,
 } from '../../test-runner-formatting';
 import { saveProjectJackInProfile } from '../../nrepl/jack-in-profile-store';
@@ -337,10 +339,46 @@ describe('test runner formatting and discovery', () => {
 
     const parsed = parseDefflowLocations(src);
     expectLib.expect(parsed?.ns).toBe('my.integration.sample-test');
-    expectLib.expect(parsed?.flows.map((f) => [f.name, f.line])).toEqual([
-      ['happy-path-test', 3],
-      ['us-loan-test', 6],
+    expectLib.expect(parsed?.flows.map((f) => [f.name, f.line, f.metaTags])).toEqual([
+      ['happy-path-test', 3, []],
+      ['us-loan-test', 6, ['slow']],
     ]);
+  });
+
+  it('infers suite groups and test tags from paths, namespaces, and metadata', () => {
+    expectLib
+      .expect(inferSuiteGroup('/repo/test/unit/foo/bar_test.clj', 'foo.bar-test'))
+      .toBe('unit');
+    expectLib
+      .expect(
+        inferSuiteGroup('/repo/test/integration/integration/hold_test.clj', 'integration.hold-test')
+      )
+      .toBe('integration');
+    expectLib
+      .expect(
+        inferSuiteGroup(
+          '/repo/test/mst/us/product_acceptance_tests/loan.clj',
+          'mst.us.product-acceptance-tests.loan'
+        )
+      )
+      .toBe('acceptance');
+    expectLib
+      .expect(inferSuiteGroup('/repo/test/state_flow/core_test.clj', 'state-flow.core-test'))
+      .toBeNull();
+
+    expectLib
+      .expect(
+        inferTestTags(
+          '/repo/test/integration/integration/hold_test.clj',
+          'integration.hold-test',
+          'defflow',
+          ['slow', 'us']
+        )
+      )
+      .toEqual(['defflow', 'integration', 'slow', 'us']);
+    expectLib
+      .expect(inferTestTags('/repo/test/unit/foo_test.clj', 'foo-test', 'deftest'))
+      .toEqual(['deftest', 'unit']);
   });
 
   it('persists manual Jack-in profiles per project and skips Auto REPL / flowstorm', () => {

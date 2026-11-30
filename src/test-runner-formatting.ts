@@ -329,11 +329,36 @@ export interface DiscoveredFlow {
   name: string;
   line: number;
   endCol: number;
+  metaTags: string[];
 }
 
 const NS_FORM_RE = /\(\s*ns\s+(?:(?:\^\{[^}]*\}|\^[^\s(]+)\s+)*([A-Za-z0-9*+!_?.-]+)/;
 const DEFFLOW_LINE_RE =
-  /^\((?:[A-Za-z0-9_.-]+\/)?defflow[A-Za-z0-9_*+!?-]*\s+(?:(?:\^\{[^}]*\}|\^[^\s(]+)\s+)*([A-Za-z0-9*+!_?-]+)/;
+  /^\((?:[A-Za-z0-9_.-]+\/)?defflow[A-Za-z0-9_*+!?-]*\s+((?:(?:\^\{[^}]*\}|\^[^\s(]+)\s+)*)([A-Za-z0-9*+!_?-]+)/;
+
+function extractMetaKeywords(metaPrefix: string): string[] {
+  if (!metaPrefix) {
+    return [];
+  }
+  const tags = new Set<string>();
+  const singleRe = /\^:([A-Za-z0-9*+!_?./-]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = singleRe.exec(metaPrefix)) !== null) {
+    tags.add(m[1]);
+  }
+  const mapRe = /\^\{([^}]*)\}/g;
+  while ((m = mapRe.exec(metaPrefix)) !== null) {
+    const body = m[1];
+    const kvRe = /:([A-Za-z0-9*+!_?./-]+)\s+([^\s,}]+)/g;
+    let km: RegExpExecArray | null;
+    while ((km = kvRe.exec(body)) !== null) {
+      if (km[2] === 'true') {
+        tags.add(km[1]);
+      }
+    }
+  }
+  return Array.from(tags);
+}
 
 export function parseDefflowLocations(
   text: string
@@ -350,8 +375,51 @@ export function parseDefflowLocations(
   for (let ln = 0; ln < lines.length; ln++) {
     const match = lines[ln].match(DEFFLOW_LINE_RE);
     if (match) {
-      flows.push({ name: match[1], line: ln, endCol: lines[ln].length });
+      flows.push({
+        name: match[2],
+        line: ln,
+        endCol: lines[ln].length,
+        metaTags: extractMetaKeywords(match[1]),
+      });
     }
   }
   return { ns: nsMatch[1], flows };
+}
+
+const SUITE_GROUP_PATH_RE = /(?:^|\/)test\/(unit|integration|acceptance|e2e|contract)\//i;
+
+export function inferSuiteGroup(uriPath: string | undefined, nsName?: string): string | null {
+  if (uriPath) {
+    const normalized = uriPath.replace(/\\/g, '/');
+    const match = normalized.match(SUITE_GROUP_PATH_RE);
+    if (match) {
+      return match[1].toLowerCase();
+    }
+    if (/\/(?:product|eng)_acceptance_tests\//i.test(normalized)) {
+      return 'acceptance';
+    }
+  }
+  if (nsName && nsName.startsWith('integration.')) {
+    return 'integration';
+  }
+  return null;
+}
+
+export function inferTestTags(
+  uriPath: string | undefined,
+  nsName: string,
+  kind: 'deftest' | 'defflow',
+  metaTags: string[] = []
+): string[] {
+  const tags = new Set<string>([kind]);
+  const group = inferSuiteGroup(uriPath, nsName);
+  if (group) {
+    tags.add(group);
+  }
+  for (const t of metaTags) {
+    if (t) {
+      tags.add(t);
+    }
+  }
+  return Array.from(tags);
 }

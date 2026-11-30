@@ -14,19 +14,31 @@ import {
   colorizeTimelineLine,
   compactFailureOutput,
   DiscoveredFlow,
+  inferSuiteGroup,
+  inferTestTags,
   parseDefflowLocations,
   stripAnsi,
 } from './test-runner-formatting';
 
 const diagnosticCollection = vscode.languages.createDiagnosticCollection('calva');
 
+const SUITE_ID_PREFIX = 'suite:';
+
 // Tracks discovered state-flow defflow tests so clojure-lsp onTestTree refreshes preserve them.
 const defflowIdsByUri = new Map<string, string[]>();
 const defflowsByNs = new Map<string, { uri: vscode.Uri; flows: DiscoveredFlow[] }>();
+// Tracks namespace names owned by each file URI for clean delete/rename pruning.
+const nsByUri = new Map<string, string>();
 // Tracks the last document version loaded per REPL session + namespace for automatic reload.
 const loadedDocVersionBySessionNs = new Map<string, number>();
 
-async function uriForFile(fileName: string): Promise<vscode.Uri> {
+async function uriForFile(fileName: string): Promise<vscode.Uri | undefined> {
+  if (!fileName) {
+    return undefined;
+  }
+  if (fileName.startsWith('file://')) {
+    return vscode.Uri.parse(fileName);
+  }
   if (fileName.startsWith('/')) {
     return vscode.Uri.file(fileName);
   }
@@ -34,23 +46,126 @@ async function uriForFile(fileName: string): Promise<vscode.Uri> {
   return uris[0];
 }
 
-function appendRunOutput(run: vscode.TestRun | null | undefined, text: string | undefined): void {
+function appendRunOutput(
+  run: vscode.TestRun | null | undefined,
+  text: string | undefined,
+  location?: vscode.Location,
+  testItem?: vscode.TestItem
+): void {
   if (run && text) {
-    run.appendOutput(String(text).replace(/\r?\n/g, '\r\n'));
+    run.appendOutput(String(text).replace(/\r?\n/g, '\r\n'), location, testItem);
   }
+}
+
+function mergeTags(existing: readonly vscode.TestTag[], tagIds: string[]): vscode.TestTag[] {
+  const seen = new Set(existing.map((t) => t.id));
+  const merged = [...existing];
+  for (const id of tagIds) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      merged.push(new vscode.TestTag(id));
+    }
+  }
+  return merged;
+}
+
+function getOrCreateSuiteContainer(
+  controller: vscode.TestController,
+  groupName: string
+): vscode.TestItem {
+  const suiteId = `${SUITE_ID_PREFIX}${groupName}`;
+  let suite = controller.items.get(suiteId);
+  if (!suite) {
+    suite = controller.createTestItem(suiteId, groupName);
+    suite.canResolveChildren = false;
+    suite.tags = [new vscode.TestTag(groupName)];
+    controller.items.add(suite);
+  }
+  return suite;
+}
+
+function findNamespaceItem(
+  controller: vscode.TestController,
+  nsName: string
+): vscode.TestItem | undefined {
+  const direct = controller.items.get(nsName);
+  if (direct) {
+    return direct;
+  }
+  let found: vscode.TestItem | undefined;
+  controller.items.forEach((item) => {
+    if (!found && item.id.startsWith(SUITE_ID_PREFIX)) {
+      const child = item.children.get(nsName);
+      if (child) {
+        found = child;
+      }
+    }
+  });
+  return found;
+}
+
+function collectAllNamespaceItems(
+  controller: vscode.TestController,
+  excludedIds: Set<string> = new Set()
+): vscode.TestItem[] {
+  const namespaces: vscode.TestItem[] = [];
+  controller.items.forEach((item) => {
+    if (excludedIds.has(item.id)) {
+      return;
+    }
+    if (item.id.startsWith(SUITE_ID_PREFIX)) {
+      item.children.forEach((nsItem) => {
+        if (!excludedIds.has(nsItem.id)) {
+          namespaces.push(nsItem);
+        }
+      });
+    } else {
+      namespaces.push(item);
+    }
+  });
+  return namespaces.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function removeNamespaceItem(controller: vscode.TestController, nsName: string): void {
+  if (controller.items.get(nsName)) {
+    controller.items.delete(nsName);
+    return;
+  }
+  controller.items.forEach((item) => {
+    if (item.id.startsWith(SUITE_ID_PREFIX) && item.children.get(nsName)) {
+      item.children.delete(nsName);
+      if (item.children.size === 0) {
+        controller.items.delete(item.id);
+      }
+    }
+  });
 }
 
 function createCleanNamespaceItem(
   controller: vscode.TestController,
-  uri: vscode.Uri,
+  uri: vscode.Uri | undefined,
   nsName: string,
   range?: vscode.Range
 ): vscode.TestItem {
+  const group = inferSuiteGroup(uri?.path, nsName);
   const ns = controller.createTestItem(nsName, nsName, uri);
   if (range) {
     ns.range = range;
   }
-  controller.items.add(ns);
+  ns.canResolveChildren = false;
+  if (group) {
+    ns.tags = [new vscode.TestTag(group)];
+    if (controller.items.get(nsName)) {
+      controller.items.delete(nsName);
+    }
+    const suite = getOrCreateSuiteContainer(controller, group);
+    suite.children.add(ns);
+  } else {
+    controller.items.add(ns);
+  }
+  if (uri) {
+    nsByUri.set(uri.toString(), nsName);
+  }
   return ns;
 }
 
@@ -59,13 +174,13 @@ function upsertTest(
   uri: vscode.Uri | undefined,
   nsName: string,
   varName: string,
-  range?: vscode.Range
+  range?: vscode.Range,
+  kind: 'deftest' | 'defflow' = 'deftest',
+  metaTags: string[] = []
 ): vscode.TestItem {
-  let ns = controller.items.get(nsName);
+  let ns = findNamespaceItem(controller, nsName);
   if (!ns) {
-    ns = controller.createTestItem(nsName, nsName, uri);
-    ns.canResolveChildren = true;
-    controller.items.add(ns);
+    ns = createCleanNamespaceItem(controller, uri, nsName);
   }
   const testId = nsName + '/' + varName;
   let test = ns.children.get(testId);
@@ -75,6 +190,10 @@ function upsertTest(
   if (range) {
     test.range = range;
   }
+  const tagIds = inferTestTags(uri?.path ?? ns.uri?.path, nsName, kind, metaTags);
+  test.tags = mergeTags(test.tags, tagIds);
+  ns.tags = mergeTags(ns.tags, tagIds);
+  ns.canResolveChildren = false;
   ns.children.add(test);
   return test;
 }
@@ -87,12 +206,39 @@ function existingUriForNameSpace(
   controller: vscode.TestController,
   nsName: string
 ): vscode.Uri | undefined {
-  return controller.items.get(nsName)?.uri;
+  return findNamespaceItem(controller, nsName)?.uri;
+}
+
+async function buildStackTraceFrames(
+  causes: cider.StacktraceCause[]
+): Promise<unknown[] | undefined> {
+  const StackFrameCtor = (vscode as any).TestMessageStackFrame;
+  if (typeof StackFrameCtor !== 'function' || !causes || causes.length === 0) {
+    return undefined;
+  }
+  const frames: unknown[] = [];
+  const rawFrames = causes[0]?.stacktrace ?? [];
+  for (const frame of rawFrames.slice(0, 25)) {
+    const label = frame.var || frame.name || `${frame.class}/${frame.method}`;
+    let uri: vscode.Uri | undefined;
+    if (typeof frame['file-url'] === 'string' && frame['file-url'].startsWith('file:')) {
+      uri = vscode.Uri.parse(frame['file-url']);
+    } else if (frame.file && frame.file !== 'NO_SOURCE_FILE') {
+      uri = await uriForFile(frame.file);
+    }
+    const pos =
+      typeof frame.line === 'number' && frame.line > 0
+        ? new vscode.Position(frame.line - 1, 0)
+        : undefined;
+    frames.push(new StackFrameCtor(label, uri, pos));
+  }
+  return frames.length > 0 ? frames : undefined;
 }
 
 function formatTestMessage(
   result: cider.TestResult,
-  uri: vscode.Uri | undefined
+  uri: vscode.Uri | undefined,
+  stackTraceFrames?: unknown[]
 ): vscode.TestMessage {
   const label = cleanStepLabel(result);
   const loc = cider.lineInformation(result);
@@ -105,6 +251,9 @@ function formatTestMessage(
         label !== 'assertion' ? ` — ${label}` : ''
       }\n${err}`
     );
+    if (stackTraceFrames && stackTraceFrames.length > 0) {
+      (msg as any).stackTrace = stackTraceFrames;
+    }
   } else {
     const { expected, actual } = cleanDiff(result.expected, result.actual);
     const header =
@@ -128,8 +277,9 @@ async function onTestResult(
   nsName: string,
   varName: string,
   assertions: cider.TestResult[],
-  durationMs?: number
-) {
+  durationMs?: number,
+  stacktracesByIndex?: Map<number, cider.StacktraceCause[]>
+): Promise<vscode.TestItem> {
   let uri = existingUriForNameSpace(controller, nsName);
   if (!uri) {
     uri = await namespace.getUriForNamespace(session, nsName);
@@ -150,24 +300,28 @@ async function onTestResult(
     }
   }
 
-  // Clear any stale children from previous runs; report all assertion failures directly
-  // on the test item via TestMessage[] so VS Code counts 1 test per var (no duplicate rows)
-  // while still rendering inline diffs at each failure's exact source line via msg.location.
   test.children.replace([]);
 
   const failures = assertions.filter((result) => result.type !== 'pass');
   if (failures.length === 0) {
     run.passed(test, durationMs);
-    return;
+    return test;
   }
 
-  const messages = failures.map((result) => formatTestMessage(result, uri));
+  const messages: vscode.TestMessage[] = [];
+  for (const result of failures) {
+    const causes = result.type === 'error' ? stacktracesByIndex?.get(result.index) : undefined;
+    const frames = causes ? await buildStackTraceFrames(causes) : undefined;
+    messages.push(formatTestMessage(result, uri, frames));
+  }
+
   const hasError = failures.some((result) => result.type === 'error');
   if (hasError) {
     run.errored(test, messages, durationMs);
   } else {
     run.failed(test, messages, durationMs);
   }
+  return test;
 }
 
 function useTestExplorer(): boolean | undefined {
@@ -208,12 +362,46 @@ async function reportTests(
     : null;
 
   try {
+    // Pre-fetch stacktraces for error results once so both TestMessage.stackTrace and output use them.
+    const stacktracesByVar = new Map<string, Map<number, cider.StacktraceCause[]>>();
+    for (const result of results) {
+      for (const ns in result.results) {
+        const resultSet = result.results[ns];
+        for (const test in resultSet) {
+          for (const item of resultSet[test]) {
+            if (item.type === 'error') {
+              const causes = await session.testStacktrace(ns, test, item.index);
+              const key = `${ns}/${test}`;
+              let map = stacktracesByVar.get(key);
+              if (!map) {
+                map = new Map();
+                stacktracesByVar.set(key, map);
+              }
+              map.set(item.index, causes ?? []);
+            }
+          }
+        }
+      }
+    }
+
+    const testItemByKey = new Map<string, vscode.TestItem>();
     if (run) {
       for (const result of results) {
         for (const ns in result.results) {
           const tests = result.results[ns];
           for (const test in tests) {
-            await onTestResult(controller, session, run, ns, test, tests[test], durationMs);
+            const key = `${ns}/${test}`;
+            const item = await onTestResult(
+              controller,
+              session,
+              run,
+              ns,
+              test,
+              tests[test],
+              durationMs,
+              stacktracesByVar.get(key)
+            );
+            testItemByKey.set(key, item);
           }
         }
       }
@@ -223,20 +411,35 @@ async function reportTests(
       for (const ns in result.results) {
         const resultSet = result.results[ns];
         for (const test in resultSet) {
+          const testItem = testItemByKey.get(`${ns}/${test}`);
+          const uri = testItem?.uri ?? existingUriForNameSpace(controller, ns);
           for (const resultsForTest of resultSet[test]) {
             const message = cider.detailedMessage(resultsForTest);
+            const loc =
+              cider.hasLineNumber(resultsForTest) && uri
+                ? new vscode.Location(
+                    uri,
+                    new vscode.Position(Math.max(0, resultsForTest.line - 1), 0)
+                  )
+                : undefined;
+
             if (resultsForTest.type === 'error') {
-              const causes = await session.testStacktrace(ns, test, resultsForTest.index);
-              output.appendLineOtherOut(message.replace(/^; /gm, ''), {}, undefined, causes ?? []);
-              appendRunOutput(run, `\x1b[31m${message.replace(/^; /gm, '')}\x1b[0m\n`);
-              if (causes && causes.length > 0) {
-                appendRunOutput(run, cider.stacktraceText(causes) + '\n');
+              const causes = stacktracesByVar.get(`${ns}/${test}`)?.get(resultsForTest.index) ?? [];
+              output.appendLineOtherOut(message.replace(/^; /gm, ''), {}, undefined, causes);
+              appendRunOutput(
+                run,
+                `\x1b[31m${message.replace(/^; /gm, '')}\x1b[0m\n`,
+                loc,
+                testItem
+              );
+              if (causes.length > 0) {
+                appendRunOutput(run, cider.stacktraceText(causes) + '\n', loc, testItem);
               }
             } else if (resultsForTest.type === 'fail') {
               if (message) {
                 output.appendClojureOther(message);
               }
-              appendRunOutput(run, compactFailureOutput(resultsForTest));
+              appendRunOutput(run, compactFailureOutput(resultsForTest), loc, testItem);
               recordDiagnostic(resultsForTest);
             } else if (message) {
               output.appendClojureOther(message);
@@ -258,7 +461,9 @@ async function reportTests(
     if (!useTestExplorer()) {
       for (const fileName in diagnostics) {
         void uriForFile(fileName).then((uri) => {
-          diagnosticCollection.set(uri, diagnostics[fileName]);
+          if (uri) {
+            diagnosticCollection.set(uri, diagnostics[fileName]);
+          }
         });
       }
     }
@@ -269,7 +474,11 @@ async function reportTests(
   }
 }
 
-function attachOutputTap(session: nrepl.NReplSession, run: vscode.TestRun): () => void {
+function attachOutputTap(
+  session: nrepl.NReplSession,
+  run: vscode.TestRun,
+  getActiveTestItem: () => vscode.TestItem | undefined
+): () => void {
   const sessions = Object.values(session?.client?.sessions ?? { _: session });
   const originals = new Map<nrepl.NReplSession, (data: any) => void>();
   let lineBuffer = '';
@@ -286,8 +495,9 @@ function attachOutputTap(session: nrepl.NReplSession, run: vscode.TestRun): () =
     lineBuffer += chunk;
     const lines = lineBuffer.split(/\r?\n/);
     lineBuffer = lines.pop() ?? '';
+    const active = getActiveTestItem();
     for (const ln of lines) {
-      appendRunOutput(run, colorizeTimelineLine(ln) + '\n');
+      appendRunOutput(run, colorizeTimelineLine(ln) + '\n', undefined, active);
     }
   };
 
@@ -302,7 +512,7 @@ function attachOutputTap(session: nrepl.NReplSession, run: vscode.TestRun): () =
         if (typeof msg.out === 'string' && msg.out.length > 0) {
           emitStdout(msg.out);
         } else if (typeof msg.err === 'string' && msg.err.length > 0) {
-          appendRunOutput(run, `\x1b[31m${msg.err}\x1b[0m`);
+          appendRunOutput(run, `\x1b[31m${msg.err}\x1b[0m`, undefined, getActiveTestItem());
         }
       }
       return prev.call(this, msg);
@@ -311,7 +521,7 @@ function attachOutputTap(session: nrepl.NReplSession, run: vscode.TestRun): () =
 
   return () => {
     if (lineBuffer.length > 0) {
-      appendRunOutput(run, colorizeTimelineLine(lineBuffer) + '\n');
+      appendRunOutput(run, colorizeTimelineLine(lineBuffer) + '\n', undefined, getActiveTestItem());
       lineBuffer = '';
     }
     for (const [sc, prev] of originals) {
@@ -325,9 +535,10 @@ async function ensureNamespaceLoaded(
   controller: vscode.TestController,
   session: nrepl.NReplSession,
   nsName: string,
-  run?: vscode.TestRun
+  run?: vscode.TestRun,
+  testItem?: vscode.TestItem
 ): Promise<void> {
-  const nsItem = controller.items.get(nsName);
+  const nsItem = findNamespaceItem(controller, nsName);
   const openDoc = vscode.workspace.textDocuments.find(
     (d) => nsItem?.uri && d.uri.toString() === nsItem.uri.toString()
   );
@@ -335,7 +546,12 @@ async function ensureNamespaceLoaded(
     const versionKey = `${session.sessionId}:${nsName}`;
     if (loadedDocVersionBySessionNs.get(versionKey) !== openDoc.version || openDoc.isDirty) {
       const fileName = openDoc.uri.path.split('/').pop() ?? `${nsName}.clj`;
-      appendRunOutput(run, `\x1b[90mLoading ${nsName} (${fileName})…\x1b[0m\n`);
+      appendRunOutput(
+        run,
+        `\x1b[90mLoading ${nsName} (${fileName})…\x1b[0m\n`,
+        undefined,
+        testItem
+      );
       await session.loadFile(openDoc.getText(), {
         fileName,
         filePath: openDoc.uri.fsPath,
@@ -527,12 +743,9 @@ function applyDefflowsToController(
   if (flows.length === 0) {
     return;
   }
-  let nsItem = controller.items.get(nsName);
+  let nsItem = findNamespaceItem(controller, nsName);
   if (!nsItem) {
-    nsItem = controller.createTestItem(nsName, nsName, uri);
-    nsItem.range = new vscode.Range(0, 0, 0, 1);
-    nsItem.canResolveChildren = true;
-    controller.items.add(nsItem);
+    nsItem = createCleanNamespaceItem(controller, uri, nsName, new vscode.Range(0, 0, 0, 1));
   }
   for (const flow of flows) {
     upsertTest(
@@ -540,12 +753,25 @@ function applyDefflowsToController(
       uri,
       nsName,
       flow.name,
-      new vscode.Range(flow.line, 0, flow.line, flow.endCol)
+      new vscode.Range(flow.line, 0, flow.line, flow.endCol),
+      'defflow',
+      flow.metaTags
     );
   }
 }
 
-function registerDefflowDiscovery(controller: vscode.TestController): void {
+function pruneDeletedUri(controller: vscode.TestController, uri: vscode.Uri): void {
+  const key = uri.toString();
+  const nsName = nsByUri.get(key);
+  if (nsName) {
+    removeNamespaceItem(controller, nsName);
+    defflowsByNs.delete(nsName);
+    nsByUri.delete(key);
+  }
+  defflowIdsByUri.delete(key);
+}
+
+function createDefflowScanner(controller: vscode.TestController) {
   const scanText = (uri: vscode.Uri, text: string) => {
     if (!useTestExplorer()) {
       return;
@@ -557,10 +783,13 @@ function registerDefflowDiscovery(controller: vscode.TestController): void {
     if (!discovered || discovered.flows.length === 0) {
       if (prevIds.length > 0) {
         const prevNs = prevIds[0].split('/')[0];
-        const existingNs = controller.items.get(prevNs);
+        const existingNs = findNamespaceItem(controller, prevNs);
         if (existingNs) {
           for (const oldId of prevIds) {
             existingNs.children.delete(oldId);
+          }
+          if (existingNs.children.size === 0) {
+            removeNamespaceItem(controller, prevNs);
           }
         }
         defflowIdsByUri.delete(key);
@@ -571,7 +800,7 @@ function registerDefflowDiscovery(controller: vscode.TestController): void {
 
     const { ns, flows } = discovered;
     const currentIds = new Set(flows.map((f) => `${ns}/${f.name}`));
-    const existingNs = controller.items.get(ns);
+    const existingNs = findNamespaceItem(controller, ns);
     if (existingNs) {
       for (const oldId of prevIds) {
         if (!currentIds.has(oldId)) {
@@ -590,45 +819,314 @@ function registerDefflowDiscovery(controller: vscode.TestController): void {
     }
   };
 
-  const scanWorkspace = () => {
+  const scanUri = async (uri: vscode.Uri) => {
+    try {
+      const bytes = await vscode.workspace.fs.readFile(uri);
+      scanText(uri, Buffer.from(bytes).toString('utf8'));
+    } catch {
+      pruneDeletedUri(controller, uri);
+    }
+  };
+
+  const scanWorkspace = async (token?: vscode.CancellationToken) => {
     if (!useTestExplorer()) {
       return;
     }
     vscode.workspace.textDocuments.forEach(scanDocument);
-    void vscode.workspace
-      .findFiles('**/test/**/*.{clj,cljc}', '**/{.git,repositories,target,node_modules}/**', 500)
-      .then(
-        (uris) => {
-          uris.forEach((uri) => {
-            void vscode.workspace.fs.readFile(uri).then(
-              (bytes) => scanText(uri, Buffer.from(bytes).toString('utf8')),
-              () => undefined
-            );
-          });
-        },
-        () => undefined
+    try {
+      const uris = await vscode.workspace.findFiles(
+        '**/test/**/*.{clj,cljc}',
+        '**/{.git,repositories,target,node_modules}/**',
+        500,
+        token
       );
+      await Promise.all(uris.map((u) => (token?.isCancellationRequested ? undefined : scanUri(u))));
+    } catch {
+      // Ignore workspace scan cancellations or fs errors.
+    }
   };
 
-  vscode.workspace.onDidOpenTextDocument(scanDocument);
-  vscode.workspace.onDidSaveTextDocument(scanDocument);
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-  vscode.workspace.onDidChangeTextDocument((ev) => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
+  return { scanText, scanDocument, scanUri, scanWorkspace };
+}
+
+async function executeTestRunOnce(
+  controller: vscode.TestController,
+  request: vscode.TestRunRequest,
+  token: vscode.CancellationToken
+): Promise<void> {
+  const run = controller.createTestRun(request);
+  let detachOutputTap: (() => void) | undefined;
+  let cancelDisp: vscode.Disposable | undefined;
+  let activeTestItem: vscode.TestItem | undefined;
+
+  try {
+    const doc = util.tryToGetActiveTextEditor()?.document;
+    const session = replSession.getSession(doc);
+    detachOutputTap = attachOutputTap(session, run, () => activeTestItem);
+    cancelDisp = token.onCancellationRequested(() => {
+      try {
+        session.interruptAll();
+      } catch {
+        // Ignore interrupt errors if the REPL already finished or disconnected.
+      }
+    });
+
+    const excludedIds = new Set((request.exclude ?? []).map((it) => it.id));
+
+    const runNamespaceList = async (nsList: string[], header: string) => {
+      const totalStart = Date.now();
+      const totals: cider.TestSummary = {
+        test: 0,
+        pass: 0,
+        fail: 0,
+        error: 0,
+        ns: 0,
+        var: 0,
+      };
+      const addSummary = (s?: cider.TestSummary) => {
+        if (!s) {
+          return;
+        }
+        totals.test += s.test || 0;
+        totals.pass += s.pass || 0;
+        totals.fail += s.fail || 0;
+        totals.error += s.error || 0;
+        totals.ns += s.ns || 0;
+        totals.var += s.var || 0;
+      };
+
+      for (const ns of nsList) {
+        const nsItem = findNamespaceItem(controller, ns);
+        if (nsItem) {
+          nsItem.children.forEach((child) => {
+            if (!excludedIds.has(child.id)) {
+              run.enqueued(child);
+            }
+          });
+        }
+      }
+
+      appendRunOutput(run, `\x1b[36m▶ ${header}\x1b[0m\n`);
+      output.appendLineOtherOut(header);
+
+      for (const ns of nsList) {
+        if (token.isCancellationRequested) {
+          appendRunOutput(run, '\x1b[33m■ Test run cancelled.\x1b[0m\n');
+          break;
+        }
+        const nsItem = findNamespaceItem(controller, ns);
+        const startedChildren: vscode.TestItem[] = [];
+        if (nsItem) {
+          nsItem.children.forEach((child) => {
+            if (!excludedIds.has(child.id)) {
+              child.children.replace([]);
+              run.started(child);
+              startedChildren.push(child);
+            }
+          });
+        }
+
+        activeTestItem = startedChildren.length === 1 ? startedChildren[0] : nsItem;
+        const nsStart = Date.now();
+        try {
+          await ensureNamespaceLoaded(controller, session, ns, run, activeTestItem);
+          const res = await session.testNs(ns);
+          const nsDur = Date.now() - nsStart;
+          if (token.isCancellationRequested) {
+            for (const child of startedChildren) {
+              run.skipped(child);
+            }
+            appendRunOutput(run, '\x1b[33m■ Test run cancelled.\x1b[0m\n');
+            break;
+          }
+          addSummary(res?.summary);
+
+          const reportedIds = new Set(
+            Object.keys(res?.results?.[ns] ?? {}).map((vr) => `${ns}/${vr}`)
+          );
+          for (const child of startedChildren) {
+            if (!reportedIds.has(child.id)) {
+              run.skipped(child);
+            }
+          }
+
+          if (res?.results && Object.keys(res.results).length > 0) {
+            await reportTests(controller, session, [res], run, nsDur, nsList.length > 1);
+            if (nsList.length > 1) {
+              const s = res.summary;
+              const bad = (s?.fail || 0) + (s?.error || 0);
+              appendRunOutput(
+                run,
+                bad > 0
+                  ? `\x1b[31m✗ ${ns} (${s?.pass || 0} pass, ${s?.fail || 0} fail, ${
+                      s?.error || 0
+                    } err, ${nsDur}ms)\x1b[0m\n`
+                  : `\x1b[32m✓ ${ns}\x1b[0m \x1b[90m(${s?.var || 0} vars, ${nsDur}ms)\x1b[0m\n`,
+                undefined,
+                nsItem
+              );
+            }
+          }
+        } catch (err) {
+          const msg = String(err);
+          appendRunOutput(run, `\x1b[31m✗ Error in ${ns}: ${msg}\x1b[0m\n`, undefined, nsItem);
+          output.appendLineOtherErr(`Error in ${ns}: ${msg}`);
+          const elapsed = Date.now() - nsStart;
+          if (startedChildren.length > 0) {
+            startedChildren.forEach((child) =>
+              run.errored(child, new vscode.TestMessage(msg), elapsed)
+            );
+          } else if (nsItem) {
+            run.errored(nsItem, new vscode.TestMessage(msg), elapsed);
+          }
+        } finally {
+          activeTestItem = undefined;
+        }
+      }
+
+      if (nsList.length > 1) {
+        const totalMs = Date.now() - totalStart;
+        const durLabel = totalMs >= 1000 ? `${(totalMs / 1000).toFixed(2)}s` : `${totalMs}ms`;
+        const bad = totals.fail + totals.error;
+        const line = `${cider.summaryMessage(totals)} (${durLabel})`;
+        output.appendLineOtherOut(line);
+        appendRunOutput(run, `${bad > 0 ? '\x1b[1;31m' : '\x1b[1;32m'}${line}\x1b[0m\n`);
+      }
+    };
+
+    if (!request.include) {
+      const allNs = collectAllNamespaceItems(controller, excludedIds).map((it) => it.id);
+      if (allNs.length > 0) {
+        await runNamespaceList(allNs, `Running all ${allNs.length} loaded test namespaces…`);
+      } else {
+        appendRunOutput(run, '\x1b[36m▶ Loading & running all project tests…\x1b[0m\n');
+        const start = Date.now();
+        const res = await session.testVarQuery({
+          'test?': true,
+          'ns-query': {
+            'project?': true,
+            'load-project-ns?': true,
+            'has-tests?': true,
+          },
+        });
+        await reportTests(controller, session, [res], run, Date.now() - start);
+      }
+      replSession.updateReplSessionType();
+      void output.replWindowAppendPrompt();
+      return;
     }
-    debounceTimer = setTimeout(() => scanDocument(ev.document), 250);
-  });
-  vscode.workspace.onDidChangeConfiguration((ev) => {
-    if (ev.affectsConfiguration('calva.useTestExplorer')) {
-      scanWorkspace();
+
+    // Expand suite containers (`suite:unit`, `suite:integration`, ...) into their namespaces.
+    const expandedNs = new Set<string>();
+    const seenVars = new Set<string>();
+    const individualVars: [string, string][] = [];
+
+    for (const item of request.include) {
+      if (excludedIds.has(item.id)) {
+        continue;
+      }
+      if (item.id.startsWith(SUITE_ID_PREFIX)) {
+        item.children.forEach((nsItem) => {
+          if (!excludedIds.has(nsItem.id)) {
+            expandedNs.add(nsItem.id);
+          }
+        });
+        continue;
+      }
+      const parts = item.id.split('/');
+      if (parts.length === 1) {
+        expandedNs.add(parts[0]);
+      } else if (parts.length >= 2) {
+        const key = `${parts[0]}/${parts[1]}`;
+        if (!excludedIds.has(key) && !seenVars.has(key)) {
+          seenVars.add(key);
+          individualVars.push([parts[0], parts[1]]);
+        }
+      }
     }
-  });
-  setTimeout(scanWorkspace, 500);
+
+    const wholeNamespaces = Array.from(expandedNs).sort();
+    if (wholeNamespaces.length > 0) {
+      const suiteLabel =
+        request.include.length === 1 && request.include[0].id.startsWith(SUITE_ID_PREFIX)
+          ? `Running ${request.include[0].label} tests (${wholeNamespaces.length} namespaces)…`
+          : wholeNamespaces.length === 1
+          ? `Running namespace: ${wholeNamespaces[0]}`
+          : `Running ${wholeNamespaces.length} namespaces…`;
+      await runNamespaceList(wholeNamespaces, suiteLabel);
+    }
+
+    for (const [ns, varName] of individualVars) {
+      if (token.isCancellationRequested) {
+        appendRunOutput(run, '\x1b[33m■ Test run cancelled.\x1b[0m\n');
+        break;
+      }
+      const item = findNamespaceItem(controller, ns)?.children.get(`${ns}/${varName}`);
+      activeTestItem = item;
+      if (item) {
+        item.children.replace([]);
+        run.started(item);
+      }
+      appendRunOutput(run, `\x1b[36m▶ Running test: ${ns}/${varName}\x1b[0m\n`, undefined, item);
+      output.appendLineOtherOut(`Running test: ${ns}/${varName}…`);
+      const start = Date.now();
+      try {
+        await ensureNamespaceLoaded(controller, session, ns, run, item);
+        const res = await session.test(ns, varName);
+        const dur = Date.now() - start;
+        if (token.isCancellationRequested) {
+          if (item) {
+            run.skipped(item);
+          }
+          appendRunOutput(run, '\x1b[33m■ Test run cancelled.\x1b[0m\n', undefined, item);
+          break;
+        }
+        const hasResult = Boolean(res?.results?.[ns]?.[varName]);
+        if (!hasResult) {
+          const warn = `No test result returned for ${ns}/${varName} (is the var defined?)`;
+          appendRunOutput(run, `\x1b[33m⚠ ${warn}\x1b[0m\n`, undefined, item);
+          if (item) {
+            run.errored(item, new vscode.TestMessage(warn), dur);
+          }
+        } else {
+          await reportTests(controller, session, [res], run, dur);
+        }
+      } catch (err) {
+        const msg = String(err);
+        appendRunOutput(
+          run,
+          `\x1b[31m✗ Error running ${ns}/${varName}: ${msg}\x1b[0m\n`,
+          undefined,
+          item
+        );
+        output.appendLineOtherErr(msg);
+        if (item) {
+          run.errored(item, new vscode.TestMessage(msg), Date.now() - start);
+        }
+      } finally {
+        activeTestItem = undefined;
+      }
+    }
+
+    if (wholeNamespaces.length > 0 || individualVars.length > 0) {
+      replSession.updateReplSessionType();
+      void output.replWindowAppendPrompt();
+    }
+  } catch (err) {
+    const msg = String(err);
+    appendRunOutput(run, `\x1b[31m✗ ${msg}\x1b[0m\n`);
+    void vscode.window.showWarningMessage(msg);
+  } finally {
+    cancelDisp?.dispose();
+    detachOutputTap?.();
+    run.end();
+  }
 }
 
 function initialize(controller: vscode.TestController): void {
-  controller.createRunProfile(
+  const scanner = createDefflowScanner(controller);
+
+  const profile = controller.createRunProfile(
     'Clojure Run Profile',
     vscode.TestRunProfileKind.Run,
     (request: vscode.TestRunRequest, token: vscode.CancellationToken) => {
@@ -639,242 +1137,131 @@ function initialize(controller: vscode.TestController): void {
         return;
       }
 
-      return (async () => {
-        const run = controller.createTestRun(request);
-        let detachOutputTap: (() => void) | undefined;
-        try {
-          const doc = util.tryToGetActiveTextEditor()?.document;
-          const session = replSession.getSession(doc);
-          detachOutputTap = attachOutputTap(session, run);
+      const isContinuous = Boolean((request as any).continuous);
+      if (!isContinuous) {
+        return executeTestRunOnce(controller, request, token);
+      }
 
-          const excludedIds = new Set((request.exclude ?? []).map((it) => it.id));
+      // Continuous Run (Watch Mode): run once now, then reload saved Clojure files and re-run.
+      return new Promise<void>((resolve) => {
+        let running = false;
+        let pendingRerun = false;
+        let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
-          const runNamespaceList = async (nsList: string[], header: string) => {
-            const totalStart = Date.now();
-            const totals: cider.TestSummary = {
-              test: 0,
-              pass: 0,
-              fail: 0,
-              error: 0,
-              ns: 0,
-              var: 0,
-            };
-            const addSummary = (s?: cider.TestSummary) => {
-              if (!s) {
-                return;
-              }
-              totals.test += s.test || 0;
-              totals.pass += s.pass || 0;
-              totals.fail += s.fail || 0;
-              totals.error += s.error || 0;
-              totals.ns += s.ns || 0;
-              totals.var += s.var || 0;
-            };
-
-            for (const ns of nsList) {
-              const nsItem = controller.items.get(ns);
-              if (nsItem) {
-                nsItem.children.forEach((child) => {
-                  if (!excludedIds.has(child.id)) {
-                    run.enqueued(child);
-                  }
-                });
-              }
-            }
-
-            appendRunOutput(run, `\x1b[36m▶ ${header}\x1b[0m\n`);
-            output.appendLineOtherOut(header);
-
-            for (const ns of nsList) {
-              if (token.isCancellationRequested) {
-                appendRunOutput(run, '\x1b[33m■ Test run cancelled.\x1b[0m\n');
-                break;
-              }
-              const nsItem = controller.items.get(ns);
-              const startedChildren: vscode.TestItem[] = [];
-              if (nsItem) {
-                nsItem.children.forEach((child) => {
-                  if (!excludedIds.has(child.id)) {
-                    child.children.replace([]);
-                    run.started(child);
-                    startedChildren.push(child);
-                  }
-                });
-              }
-
-              const nsStart = Date.now();
-              try {
-                await ensureNamespaceLoaded(controller, session, ns, run);
-                const res = await session.testNs(ns);
-                const nsDur = Date.now() - nsStart;
-                addSummary(res?.summary);
-
-                const reportedIds = new Set(
-                  Object.keys(res?.results?.[ns] ?? {}).map((vr) => `${ns}/${vr}`)
-                );
-                for (const child of startedChildren) {
-                  if (!reportedIds.has(child.id)) {
-                    run.skipped(child);
-                  }
-                }
-
-                if (res?.results && Object.keys(res.results).length > 0) {
-                  await reportTests(controller, session, [res], run, nsDur, nsList.length > 1);
-                  if (nsList.length > 1) {
-                    const s = res.summary;
-                    const bad = (s?.fail || 0) + (s?.error || 0);
-                    appendRunOutput(
-                      run,
-                      bad > 0
-                        ? `\x1b[31m✗ ${ns} (${s?.pass || 0} pass, ${s?.fail || 0} fail, ${
-                            s?.error || 0
-                          } err, ${nsDur}ms)\x1b[0m\n`
-                        : `\x1b[32m✓ ${ns}\x1b[0m \x1b[90m(${
-                            s?.var || 0
-                          } vars, ${nsDur}ms)\x1b[0m\n`
-                    );
-                  }
-                }
-              } catch (err) {
-                const msg = String(err);
-                appendRunOutput(run, `\x1b[31m✗ Error in ${ns}: ${msg}\x1b[0m\n`);
-                output.appendLineOtherErr(`Error in ${ns}: ${msg}`);
-                const elapsed = Date.now() - nsStart;
-                if (startedChildren.length > 0) {
-                  startedChildren.forEach((child) =>
-                    run.errored(child, new vscode.TestMessage(msg), elapsed)
-                  );
-                } else if (nsItem) {
-                  run.errored(nsItem, new vscode.TestMessage(msg), elapsed);
-                }
-              }
-            }
-
-            if (nsList.length > 1) {
-              const totalMs = Date.now() - totalStart;
-              const durLabel = totalMs >= 1000 ? `${(totalMs / 1000).toFixed(2)}s` : `${totalMs}ms`;
-              const bad = totals.fail + totals.error;
-              const line = `${cider.summaryMessage(totals)} (${durLabel})`;
-              output.appendLineOtherOut(line);
-              appendRunOutput(run, `${bad > 0 ? '\x1b[1;31m' : '\x1b[1;32m'}${line}\x1b[0m\n`);
-            }
-          };
-
-          if (!request.include) {
-            const allNs: string[] = [];
-            controller.items.forEach((item) => {
-              if (!excludedIds.has(item.id)) {
-                allNs.push(item.id);
-              }
-            });
-            allNs.sort();
-            if (allNs.length > 0) {
-              await runNamespaceList(allNs, `Running all ${allNs.length} loaded test namespaces…`);
-            } else {
-              appendRunOutput(run, '\x1b[36m▶ Loading & running all project tests…\x1b[0m\n');
-              const start = Date.now();
-              const res = await session.testVarQuery({
-                'test?': true,
-                'ns-query': {
-                  'project?': true,
-                  'load-project-ns?': true,
-                  'has-tests?': true,
-                },
-              });
-              await reportTests(controller, session, [res], run, Date.now() - start);
-            }
-            replSession.updateReplSessionType();
-            void output.replWindowAppendPrompt();
+        const triggerRun = async (savedDoc?: vscode.TextDocument) => {
+          if (token.isCancellationRequested || !util.getConnectedState()) {
             return;
           }
-
-          const parts = request.include
-            .filter((item) => !excludedIds.has(item.id))
-            .map((item) => item.id.split('/'));
-          const wholeNamespaces = util.distinct(
-            parts.filter((p) => p.length === 1).map((p) => p[0])
-          );
-          const seenVars = new Set<string>();
-          const individualVars: [string, string][] = [];
-          for (const p of parts) {
-            if (p.length >= 2) {
-              const key = `${p[0]}/${p[1]}`;
-              if (!excludedIds.has(key) && !seenVars.has(key)) {
-                seenVars.add(key);
-                individualVars.push([p[0], p[1]]);
+          if (running) {
+            pendingRerun = true;
+            return;
+          }
+          running = true;
+          try {
+            if (savedDoc) {
+              const session = replSession.getSession(savedDoc);
+              const fileName = savedDoc.uri.path.split('/').pop() ?? 'file.clj';
+              try {
+                await session.loadFile(savedDoc.getText(), {
+                  fileName,
+                  filePath: savedDoc.uri.fsPath,
+                  pprintOptions: { enabled: false },
+                }).value;
+              } catch (err) {
+                output.appendLineOtherErr(`Watch reload failed for ${fileName}: ${err}`);
               }
             }
-          }
-
-          if (wholeNamespaces.length > 0) {
-            await runNamespaceList(
-              wholeNamespaces,
-              wholeNamespaces.length === 1
-                ? `Running namespace: ${wholeNamespaces[0]}`
-                : `Running ${wholeNamespaces.length} namespaces…`
-            );
-          }
-
-          for (const [ns, varName] of individualVars) {
-            if (token.isCancellationRequested) {
-              break;
-            }
-            const item = controller.items.get(ns)?.children.get(`${ns}/${varName}`);
-            if (item) {
-              item.children.replace([]);
-              run.started(item);
-            }
-            appendRunOutput(run, `\x1b[36m▶ Running test: ${ns}/${varName}\x1b[0m\n`);
-            output.appendLineOtherOut(`Running test: ${ns}/${varName}…`);
-            const start = Date.now();
-            try {
-              await ensureNamespaceLoaded(controller, session, ns, run);
-              const res = await session.test(ns, varName);
-              const dur = Date.now() - start;
-              const hasResult = Boolean(res?.results?.[ns]?.[varName]);
-              if (!hasResult) {
-                const warn = `No test result returned for ${ns}/${varName} (is the var defined?)`;
-                appendRunOutput(run, `\x1b[33m⚠ ${warn}\x1b[0m\n`);
-                if (item) {
-                  run.errored(item, new vscode.TestMessage(warn), dur);
-                }
-              } else {
-                await reportTests(controller, session, [res], run, dur);
-              }
-            } catch (err) {
-              const msg = String(err);
-              appendRunOutput(run, `\x1b[31m✗ Error running ${ns}/${varName}: ${msg}\x1b[0m\n`);
-              output.appendLineOtherErr(msg);
-              if (item) {
-                run.errored(item, new vscode.TestMessage(msg), Date.now() - start);
-              }
+            await executeTestRunOnce(controller, request, token);
+          } finally {
+            running = false;
+            if (pendingRerun && !token.isCancellationRequested) {
+              pendingRerun = false;
+              void triggerRun();
             }
           }
+        };
 
-          if (wholeNamespaces.length > 0 || individualVars.length > 0) {
-            replSession.updateReplSessionType();
-            void output.replWindowAppendPrompt();
+        const saveDisp = vscode.workspace.onDidSaveTextDocument((doc) => {
+          if (doc.languageId !== 'clojure' && !/\.cljc?$/.test(doc.uri.path)) {
+            return;
           }
-        } catch (err) {
-          const msg = String(err);
-          appendRunOutput(run, `\x1b[31m✗ ${msg}\x1b[0m\n`);
-          void vscode.window.showWarningMessage(msg);
-        } finally {
-          if (detachOutputTap) {
-            detachOutputTap();
+          if (debounceTimer) {
+            clearTimeout(debounceTimer);
           }
-          run.end();
-        }
-      })();
+          debounceTimer = setTimeout(() => {
+            void triggerRun(doc);
+          }, 200);
+        });
+
+        const cancelDisp = token.onCancellationRequested(() => {
+          if (debounceTimer) {
+            clearTimeout(debounceTimer);
+          }
+          saveDisp.dispose();
+          cancelDisp.dispose();
+          resolve();
+        });
+
+        void triggerRun();
+      });
     },
     true
   );
 
-  controller.resolveHandler = (_item: vscode.TestItem | undefined) => {
-    // currently unused
+  // Enable native VS Code Continuous Run (Eye/Watch icon) on VS Code 1.78+.
+  (profile as any).supportsContinuousRun = true;
+
+  controller.resolveHandler = async (item: vscode.TestItem | undefined) => {
+    if (!item) {
+      await scanner.scanWorkspace();
+      return;
+    }
+    if (item.uri) {
+      await scanner.scanUri(item.uri);
+    }
   };
 
-  registerDefflowDiscovery(controller);
+  controller.refreshHandler = async (token: vscode.CancellationToken) => {
+    const existingUris = Array.from(nsByUri.keys());
+    await Promise.all(
+      existingUris.map(async (uriStr) => {
+        const uri = vscode.Uri.parse(uriStr);
+        try {
+          await vscode.workspace.fs.stat(uri);
+        } catch {
+          pruneDeletedUri(controller, uri);
+        }
+      })
+    );
+    await scanner.scanWorkspace(token);
+  };
+
+  vscode.workspace.onDidOpenTextDocument(scanner.scanDocument);
+  vscode.workspace.onDidSaveTextDocument(scanner.scanDocument);
+  let changeTimer: ReturnType<typeof setTimeout> | undefined;
+  vscode.workspace.onDidChangeTextDocument((ev) => {
+    if (changeTimer) {
+      clearTimeout(changeTimer);
+    }
+    changeTimer = setTimeout(() => scanner.scanDocument(ev.document), 250);
+  });
+  vscode.workspace.onDidDeleteFiles((ev) => {
+    ev.files.forEach((uri) => pruneDeletedUri(controller, uri));
+  });
+  vscode.workspace.onDidRenameFiles((ev) => {
+    ev.files.forEach(({ oldUri, newUri }) => {
+      pruneDeletedUri(controller, oldUri);
+      if (/\.cljc?$/.test(newUri.path)) {
+        void scanner.scanUri(newUri);
+      }
+    });
+  });
+  vscode.workspace.onDidChangeConfiguration((ev) => {
+    if (ev.affectsConfiguration('calva.useTestExplorer')) {
+      void scanner.scanWorkspace();
+    }
+  });
+  setTimeout(() => void scanner.scanWorkspace(), 500);
 }
 
 function createRange(test: lsp.TestTreeNode): vscode.Range {
@@ -898,9 +1285,9 @@ function onTestTree(controller: vscode.TestController, testTree: lsp.TestTreePar
       testTree.tree.name,
       createRange(testTree.tree)
     );
-    ns.canResolveChildren = true;
+    ns.canResolveChildren = false;
     testTree.tree.children.forEach((c) => {
-      upsertTest(controller, uri, testTree.tree.name, c.name, createRange(c));
+      upsertTest(controller, uri, testTree.tree.name, c.name, createRange(c), 'deftest');
     });
     const savedFlows = defflowsByNs.get(testTree.tree.name);
     if (savedFlows) {
