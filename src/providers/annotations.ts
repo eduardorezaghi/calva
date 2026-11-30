@@ -9,14 +9,39 @@ enum AnnotationStatus {
   REPL_WINDOW,
 }
 
-const selectionBackgrounds = [
-  'rgba(197, 197, 197, 0.07)',
-  'rgba(63, 255, 63, 0.05)',
-  'rgba(255, 63, 63, 0.06)',
-  'rgba(63, 63, 255, 0.1)',
+const selectionBackgroundThemeColors = [
+  new vscode.ThemeColor('calva.evalPendingBackgroundColor'),
+  new vscode.ThemeColor('calva.evalSuccessBackgroundColor'),
+  new vscode.ThemeColor('calva.evalErrorBackgroundColor'),
+  new vscode.ThemeColor('calva.evalReplWindowBackgroundColor'),
 ];
 
 const selectionRulerColors = ['gray', 'green', 'red', 'blue'];
+
+const evalFlashDecorationType = vscode.window.createTextEditorDecorationType({
+  backgroundColor: new vscode.ThemeColor('calva.evalFlashBackgroundColor'),
+  borderRadius: '2px',
+  rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+});
+
+const flashTimers = new WeakMap<vscode.TextEditor, ReturnType<typeof setTimeout>>();
+
+function flashEvaluatedRange(editor: vscode.TextEditor, range: vscode.Range) {
+  const prev = flashTimers.get(editor);
+  if (prev) {
+    clearTimeout(prev);
+  }
+  editor.setDecorations(evalFlashDecorationType, [range]);
+  const timer = setTimeout(() => {
+    try {
+      editor.setDecorations(evalFlashDecorationType, []);
+    } catch {
+      // Editor may have been closed before flash ended.
+    }
+    flashTimers.delete(editor);
+  }, 240);
+  flashTimers.set(editor, timer);
+}
 
 const evalResultsDecorationType = vscode.window.createTextEditorDecorationType({
   after: {
@@ -43,7 +68,7 @@ function evaluated(contentText, hoverText, hasError) {
 
 function createEvalSelectionDecorationType(status: AnnotationStatus) {
   return vscode.window.createTextEditorDecorationType({
-    backgroundColor: selectionBackgrounds[status],
+    backgroundColor: selectionBackgroundThemeColors[status],
     overviewRulerColor: selectionRulerColors[status],
     overviewRulerLane: vscode.OverviewRulerLane.Right,
     rangeBehavior: vscode.DecorationRangeBehavior.OpenOpen,
@@ -174,6 +199,9 @@ function decorateSelection(
   setSelectionDecorations(editor, [], status);
   decorationRanges.push(decoration);
   setSelectionDecorations(editor, decorationRanges, status);
+  if (status === AnnotationStatus.SUCCESS || status === AnnotationStatus.REPL_WINDOW) {
+    flashEvaluatedRange(editor, codeSelection);
+  }
 }
 
 function onDidChangeTextDocument(event: vscode.TextDocumentChangeEvent) {

@@ -4612,6 +4612,51 @@
           "light": "#ff7f7f",
           "highContrast": "#ff7f7f"
         }
+      },
+      {
+        "id": "calva.evalFlashBackgroundColor",
+        "description": "Brief flash highlight background color shown on an evaluated Clojure form",
+        "defaults": {
+          "dark": "#a855f744",
+          "light": "#9333ea33",
+          "highContrast": "#c084fc55"
+        }
+      },
+      {
+        "id": "calva.evalPendingBackgroundColor",
+        "description": "Background color for a Clojure form currently being evaluated",
+        "defaults": {
+          "dark": "#c5c5c514",
+          "light": "#80808018",
+          "highContrast": "#c5c5c524"
+        }
+      },
+      {
+        "id": "calva.evalSuccessBackgroundColor",
+        "description": "Subtle persistent background color for a successfully evaluated Clojure form",
+        "defaults": {
+          "dark": "#3fff3f12",
+          "light": "#22c55e18",
+          "highContrast": "#3fff3f22"
+        }
+      },
+      {
+        "id": "calva.evalErrorBackgroundColor",
+        "description": "Background color for a Clojure form whose evaluation failed",
+        "defaults": {
+          "dark": "#ff3f3f18",
+          "light": "#ef444420",
+          "highContrast": "#ff3f3f2a"
+        }
+      },
+      {
+        "id": "calva.evalReplWindowBackgroundColor",
+        "description": "Background color for a Clojure form evaluated in the REPL window",
+        "defaults": {
+          "dark": "#3f3fff1a",
+          "light": "#3b82f618",
+          "highContrast": "#3f3fff2a"
+        }
       }
     ]
   },

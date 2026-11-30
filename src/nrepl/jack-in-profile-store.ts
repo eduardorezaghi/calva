@@ -16,6 +16,24 @@ export function defaultProfileStorePath(): string {
   return path.join(os.homedir(), '.cache', 'calva-auto-repl', 'projects.json');
 }
 
+export function loadProjectJackInProfile(
+  projectRootFsPath: string | undefined,
+  storeFilePath: string = defaultProfileStorePath()
+): SavedJackInProfile | null {
+  if (!projectRootFsPath) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storeFilePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    return (parsed[path.resolve(projectRootFsPath)] as SavedJackInProfile) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function parseList(raw: string | string[] | undefined): string[] {
   const joined = Array.isArray(raw) ? raw.join(',') : String(raw ?? '');
   return joined

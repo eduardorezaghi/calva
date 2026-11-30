@@ -711,7 +711,11 @@ async function activate(context: vscode.ExtensionContext) {
   fiddleFiles.activate(context);
 
   if (config.getConfig().autoStartRepl) {
-    void vscode.commands.executeCommand('calva.jackIn');
+    if (await connector.shouldAutoConnect()) {
+      await connector.autoConnect();
+    } else {
+      void jackIn.autoStartRepl();
+    }
   } else {
     await connector.autoConnect();
   }

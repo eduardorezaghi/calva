@@ -14,7 +14,10 @@ import {
   inferTestTags,
   parseDefflowLocations,
 } from '../../test-runner-formatting';
-import { saveProjectJackInProfile } from '../../nrepl/jack-in-profile-store';
+import {
+  loadProjectJackInProfile,
+  saveProjectJackInProfile,
+} from '../../nrepl/jack-in-profile-store';
 
 describe('test result processing', () => {
   it('handles absent line data nicely', () => {
@@ -470,8 +473,11 @@ describe('test runner formatting and discovery', () => {
         { 'LEIN-PROFILES': '' },
         storeFile
       );
-      db = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
-      expectLib.expect(db[path.resolve(proj)].leinProfiles).toEqual([]);
+      const loaded = loadProjectJackInProfile(proj, storeFile);
+      expectLib.expect(loaded?.leinProfiles).toEqual([]);
+      expectLib
+        .expect(loadProjectJackInProfile(path.join(tmpDir, 'unknown'), storeFile))
+        .toBeNull();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

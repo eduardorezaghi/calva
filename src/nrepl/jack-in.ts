@@ -19,7 +19,7 @@ import * as inspector from '../providers/inspector';
 import * as clientRegistry from './client-registry';
 import * as nReplWsServer from './nrepl-ws-server';
 import { parseDisconnectCommandOptions, planDisconnectCommand } from './disconnect-command';
-import { saveProjectJackInProfile } from './jack-in-profile-store';
+import { loadProjectJackInProfile, saveProjectJackInProfile } from './jack-in-profile-store';
 
 function resolveEnvVariables(entry: any): any {
   if (typeof entry === 'string') {
@@ -758,6 +758,47 @@ export async function reJackInCommand() {
   }
   const { connectSequence, projectRootUri } = picked.process;
   await jackIn(connectSequence, undefined, vscode.Uri.parse(projectRootUri));
+}
+
+export async function autoStartRepl(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder || !vscode.workspace.isTrusted) {
+    return;
+  }
+  const rootUri = folder.uri;
+  const detectedTypes = await projectTypes.detectProjectTypes(rootUri);
+  if (!detectedTypes || detectedTypes.length === 0) {
+    return;
+  }
+  const saved = rootUri.scheme === 'file' ? loadProjectJackInProfile(rootUri.fsPath) : null;
+  const allSequences = connectSequences.getConnectSequences(projectTypes.getAllProjectTypes());
+  const autoSequences = allSequences.filter(
+    (s) => s.autoSelectForJackIn && detectedTypes.includes(s.projectType)
+  );
+  let chosen =
+    (saved?.projectType
+      ? autoSequences.find((s) => s.projectType === saved.projectType)
+      : undefined) ?? autoSequences[0];
+  if (!chosen) {
+    await jackInCommand({ disableAutoSelect: false });
+    return;
+  }
+  // Fill menuSelections from saved project profile when not hardcoded on the sequence
+  const resolved: connectSequences.ReplConnectSequence = {
+    ...chosen,
+    projectRootPath: chosen.projectRootPath?.length ? chosen.projectRootPath : ['.'],
+    menuSelections:
+      chosen.menuSelections ??
+      (chosen.projectType === 'deps.edn'
+        ? { cljAliases: saved?.cljAliases ?? [] }
+        : chosen.projectType === 'Leiningen'
+        ? {
+            leinProfiles: saved?.leinProfiles ?? [],
+            leinAlias: saved && 'leinAlias' in saved ? saved.leinAlias : null,
+          }
+        : undefined),
+  };
+  await jackInCommand({ connectSequence: resolved, disableAutoSelect: false });
 }
 
 export async function jackInCommand(options: {
