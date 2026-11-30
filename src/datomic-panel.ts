@@ -272,6 +272,13 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     --added-fg: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
     --removed-fg: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c);
     --modified-fg: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
+    --ins-line-bg: var(--vscode-diffEditor-insertedLineBackground, rgba(46, 160, 67, 0.16));
+    --rem-line-bg: var(--vscode-diffEditor-removedLineBackground, rgba(248, 81, 73, 0.16));
+    --ins-word-bg: var(--vscode-diffEditor-insertedTextBackground, rgba(46, 160, 67, 0.40));
+    --rem-word-bg: var(--vscode-diffEditor-removedTextBackground, rgba(248, 81, 73, 0.40));
+    --empty-side-bg: var(--vscode-diffEditor-diagonalFill, rgba(128, 128, 128, 0.06));
+    --hunk-bg: rgba(77, 170, 252, 0.09);
+    --hunk-fg: var(--vscode-textLink-foreground, #75beff);
     --gen-fg: var(--vscode-terminal-ansiMagenta, #c586c0);
     --accent: var(--vscode-textLink-foreground, #4daafc);
     --mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -450,21 +457,61 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     white-space: nowrap;
     width: 72px;
   }
-  tr.row-added td.col-op { color: var(--added-fg); }
-  tr.row-retracted td.col-op { color: var(--removed-fg); }
-  tr.row-retracted td.col-v { color: var(--muted); text-decoration: line-through; }
-  tr.row-modified td.col-op { color: var(--modified-fg); }
+  tr.row-added td.col-op { color: var(--added-fg); border-left: 3px solid var(--added-fg); }
+  tr.row-retracted td.col-op { color: var(--removed-fg); border-left: 3px solid var(--removed-fg); }
+  tr.row-modified td.col-op { color: var(--modified-fg); border-left: 3px solid var(--modified-fg); }
+  tr.row-unchanged td { color: var(--muted); opacity: 0.78; }
+  td.git-del {
+    background: var(--rem-line-bg);
+    border-left: 2px solid rgba(241, 76, 76, 0.55);
+  }
+  td.git-add {
+    background: var(--ins-line-bg);
+    border-left: 2px solid rgba(115, 201, 145, 0.55);
+  }
+  td.git-empty {
+    background: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 4px,
+      rgba(128, 128, 128, 0.07) 4px,
+      rgba(128, 128, 128, 0.07) 8px
+    );
+    color: var(--muted);
+  }
+  tr.hunk-header td {
+    background: var(--hunk-bg);
+    color: var(--hunk-fg);
+    font-weight: 600;
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
+    cursor: pointer;
+  }
+  tr.fold-row td {
+    background: rgba(128, 128, 128, 0.06);
+    color: var(--muted);
+    font-style: italic;
+    padding: 3px 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+  tr.fold-row:hover td {
+    background: var(--hover-bg);
+    color: var(--fg);
+  }
   .diff-before {
-    background: rgba(241, 76, 76, 0.22);
-    color: var(--removed-fg);
+    background: var(--rem-word-bg);
+    color: var(--fg);
     border-radius: 2px;
     padding: 0 2px;
+    font-weight: 600;
   }
   .diff-after {
-    background: rgba(115, 201, 145, 0.22);
-    color: var(--added-fg);
+    background: var(--ins-word-bg);
+    color: var(--fg);
     border-radius: 2px;
     padding: 0 2px;
+    font-weight: 600;
   }
   .gen-tok {
     color: var(--gen-fg);
@@ -506,9 +553,10 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       <button data-target="before">db-before</button>
     </div>
 
-    <input id="filterInput" type="text" placeholder="Filter E / :attr / value…" style="width:170px">
+    <input id="filterInput" type="text" placeholder="Filter E / :attr / value…" style="width:160px">
     <span id="chipSlot"></span>
 
+    <label class="chk" title="Omit/collapse unchanged attributes on entities"><input type="checkbox" id="collapseChk" checked> collapse unchanged</label>
     <label class="chk"><input type="checkbox" id="txMetaChk"> txInstant</label>
     <label class="chk"><input type="checkbox" id="schemaChk"> schema</label>
 
@@ -530,6 +578,8 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
   let sortCol = 'e';
   let sortAsc = true;
   let chipFilter = '';
+  let collapseUnchanged = true;
+  const expandedHunks = new Set();
   let filterTimer = null;
 
   const dbSelect = document.getElementById('dbSelect');
@@ -541,6 +591,7 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
   const tableTargetSeg = document.getElementById('tableTargetSeg');
   const filterInput = document.getElementById('filterInput');
   const chipSlot = document.getElementById('chipSlot');
+  const collapseChk = document.getElementById('collapseChk');
   const txMetaChk = document.getElementById('txMetaChk');
   const schemaChk = document.getElementById('schemaChk');
   const countsSlot = document.getElementById('countsSlot');
@@ -675,6 +726,11 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       tAfter: Number(tAfterSelect.value)
     });
   });
+  collapseChk.addEventListener('change', () => {
+    collapseUnchanged = collapseChk.checked;
+    expandedHunks.clear();
+    renderTable();
+  });
   txMetaChk.addEventListener('change', () => sendQuery());
   schemaChk.addEventListener('change', () => sendQuery());
 
@@ -804,50 +860,124 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     }
 
     if (mode === 'diff') {
+      const hunks = (snap.entityHunks || []).filter(h => {
+        if (!chipFilter) return true;
+        return h.e === chipFilter ||
+          (h.changes || []).some(c => c.a === chipFilter) ||
+          (h.unchanged || []).some(u => u.a === chipFilter);
+      });
       const container = snap.entityDiffs || { rows: [], total: 0, truncated: 0 };
-      const rows = sortRows(container.rows.filter(matchesClientChip), true);
-      if (rows.length === 0) {
+
+      if (hunks.length === 0 && container.rows.length === 0) {
         tableWrap.innerHTML = '<div class="empty">No entity differences between <code>db-before (t=' + snap.tBefore + ')</code> and <code>db-after (t=' + snap.tAfter + ')</code>. Switch to <b>Datoms Table</b> to inspect all current datoms.</div>';
         footerSlot.style.display = 'none';
         return;
       }
-      const body = rows.map(r => {
-        const opBadge = r.change === 'added' ? '+ ADDED' : r.change === 'retracted' ? '- RETRACT' : '~ UPDATE';
-        let bHtml = '—';
-        let aHtml = '—';
-        if (r.change === 'modified' && r.before && r.after) {
-          const seg = diffSegments(r.before, r.after);
-          bHtml = styleGenerated(esc(seg.prefix) + '<span class="diff-before">' + esc(seg.bMid) + '</span>' + esc(seg.suffix));
-          aHtml = styleGenerated(esc(seg.prefix) + '<span class="diff-after">' + esc(seg.aMid) + '</span>' + esc(seg.suffix));
-        } else {
-          if (r.before) bHtml = styleGenerated(esc(r.before));
-          if (r.after) aHtml = styleGenerated(esc(r.after));
+
+      const bodyParts = [];
+      let totalChangedShown = 0;
+      let totalCollapsed = 0;
+
+      for (const h of hunks) {
+        const changes = sortRows((h.changes || []).filter(matchesClientChip), true);
+        const unchanged = (h.unchanged || []).filter(u => !chipFilter || h.e === chipFilter || u.a === chipFilter);
+        if (changes.length === 0 && unchanged.length === 0) continue;
+
+        // Pick a helpful domain keyword badge from unchanged attributes (e.g. :line-set-update, :ofac)
+        const kwHint = unchanged.find(u => u.v && u.v.startsWith(':') && !u.a.endsWith('/status') && !u.a.endsWith('/category'));
+        const prevNote = h.prevE
+          ? ('  ←  prev ' + esc(h.prevE) + (h.prevTx ? ' @ t=' + h.prevTx : ''))
+          : '';
+        bodyParts.push(
+          '<tr class="hunk-header"><td colspan="5" data-chip="' + esc(h.e) + '" title="Click to filter to entity ' + esc(h.e) + '">' +
+          '@@ Entity ' + esc(h.e) +
+          (h.entityLabel ? ' · ' + esc(h.entityLabel) : '') +
+          (kwHint ? ' (' + esc(kwHint.v) + ')' : '') +
+          prevNote +
+          ' · tx ' + h.tx + ' @@</td></tr>'
+        );
+
+        for (const r of changes) {
+          totalChangedShown++;
+          const opBadge = r.change === 'added' ? '+ ' : r.change === 'retracted' ? '- ' : '~ ';
+          let bTdCls = 'col-v ';
+          let aTdCls = 'col-v ';
+          let bHtml = '';
+          let aHtml = '';
+
+          if (r.change === 'modified' && r.before && r.after) {
+            const seg = diffSegments(r.before, r.after);
+            bTdCls += 'git-del';
+            aTdCls += 'git-add';
+            bHtml = '- ' + styleGenerated(esc(seg.prefix) + '<span class="diff-before">' + esc(seg.bMid) + '</span>' + esc(seg.suffix));
+            aHtml = '+ ' + styleGenerated(esc(seg.prefix) + '<span class="diff-after">' + esc(seg.aMid) + '</span>' + esc(seg.suffix));
+          } else if (r.change === 'retracted') {
+            bTdCls += 'git-del';
+            aTdCls += 'git-empty';
+            bHtml = '- ' + styleGenerated(esc(r.before || ''));
+            aHtml = '';
+          } else {
+            bTdCls += 'git-empty';
+            aTdCls += 'git-add';
+            bHtml = '';
+            aHtml = '+ ' + styleGenerated(esc(r.after || ''));
+          }
+
+          const copyEdn = '[' + r.e + ' ' + r.a + ' ' + (r.after || r.before || 'nil') + ' ' + r.tx + ']';
+          bodyParts.push(
+            '<tr class="row-' + esc(r.change) + '">' +
+            '<td class="col-op">' + opBadge + esc(r.change.toUpperCase()) + '</td>' +
+            '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
+            '<td class="' + bTdCls + '" data-copy="' + esc(r.before || copyEdn) + '" title="Click to copy EDN">' + bHtml + '</td>' +
+            '<td class="' + aTdCls + '" data-copy="' + esc(r.after || copyEdn) + '" title="Click to copy EDN">' + aHtml + '</td>' +
+            '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
+            '</tr>'
+          );
         }
-        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + (r.after || r.before || 'nil') + ' ' + r.tx + ']';
-        return '<tr class="row-' + esc(r.change) + '">' +
-          '<td class="col-op">' + opBadge + '</td>' +
-          '<td class="col-e" data-chip="' + esc(r.e) + '" title="Click to filter by entity ' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
-            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
-          '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
-          '<td class="col-v" data-copy="' + esc(r.before || copyEdn) + '" title="Click to copy EDN">' + bHtml + '</td>' +
-          '<td class="col-v" data-copy="' + esc(r.after || copyEdn) + '" title="Click to copy EDN">' + aHtml + '</td>' +
-          '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
-          '</tr>';
-      }).join('');
+
+        if (unchanged.length > 0) {
+          const isExpanded = !collapseUnchanged || expandedHunks.has(h.e);
+          const sampleAttrs = Array.from(new Set(unchanged.map(u => u.a))).slice(0, 5).join(', ');
+          if (!isExpanded) {
+            totalCollapsed += unchanged.length;
+            bodyParts.push(
+              '<tr class="fold-row" data-fold="' + esc(h.e) + '">' +
+              '<td colspan="5">▸ ' + unchanged.length + ' unchanged attribute' + (unchanged.length === 1 ? '' : 's') +
+              ' omitted (' + esc(sampleAttrs) + (unchanged.length > 5 ? ', …' : '') + ') — click to expand</td></tr>'
+            );
+          } else {
+            bodyParts.push(
+              '<tr class="fold-row" data-fold="' + esc(h.e) + '">' +
+              '<td colspan="5">▾ Hide ' + unchanged.length + ' unchanged attribute' + (unchanged.length === 1 ? '' : 's') + '</td></tr>'
+            );
+            for (const u of unchanged) {
+              const uEdn = '[' + h.e + ' ' + u.a + ' ' + u.v + ']';
+              bodyParts.push(
+                '<tr class="row-unchanged">' +
+                '<td class="col-op">  =</td>' +
+                '<td class="col-a" data-chip="' + esc(u.a) + '">' + esc(u.a) + '</td>' +
+                '<td class="col-v" data-copy="' + esc(uEdn) + '">' + styleGenerated(esc(u.v)) + '</td>' +
+                '<td class="col-v" data-copy="' + esc(uEdn) + '">' + styleGenerated(esc(u.v)) + '</td>' +
+                '<td class="col-tx">=</td>' +
+                '</tr>'
+              );
+            }
+          }
+        }
+      }
 
       tableWrap.innerHTML =
         '<table><thead><tr>' +
         th('change', 'Diff') +
-        th('e', 'Entity (E)') +
         th('a', 'Attribute (A)') +
         '<th>db-before (t=' + snap.tBefore + ')</th>' +
         th('v', 'db-after (t=' + snap.tAfter + ')') +
         th('tx', 'Tx (t)') +
-        '</tr></thead><tbody>' + body + '</tbody></table>';
+        '</tr></thead><tbody>' + bodyParts.join('') + '</tbody></table>';
 
-      footerSlot.textContent = 'Showing ' + rows.length + ' of ' + container.total + ' entity-attribute changes' +
-        (container.truncated > 0 ? ' (' + container.truncated + ' more — refine filter)' : '') +
-        ' · Click E or A to filter, click value to copy EDN';
+      footerSlot.textContent = 'Showing ' + totalChangedShown + ' changes across ' + hunks.length + ' entit' + (hunks.length === 1 ? 'y' : 'ies') +
+        (totalCollapsed > 0 ? ' · ' + totalCollapsed + ' unchanged omitted' : '') +
+        ' · Click hunk/attribute to filter, click fold bar to expand unchanged';
       footerSlot.style.display = 'block';
     } else {
       const container = (mode === 'tx' ? snap.txDatoms : snap.datomsTable) || { rows: [], total: 0, truncated: 0 };
@@ -899,10 +1029,18 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
         renderTable();
       });
     }
-    for (const cell of tableWrap.querySelectorAll('td[data-chip]')) {
+    for (const cell of tableWrap.querySelectorAll('[data-chip]')) {
       cell.addEventListener('click', () => {
         const val = cell.dataset.chip;
         chipFilter = chipFilter === val ? '' : val;
+        renderTable();
+      });
+    }
+    for (const fold of tableWrap.querySelectorAll('tr[data-fold]')) {
+      fold.addEventListener('click', () => {
+        const eid = fold.dataset.fold;
+        if (expandedHunks.has(eid)) expandedHunks.delete(eid);
+        else expandedHunks.add(eid);
         renderTable();
       });
     }

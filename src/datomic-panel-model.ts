@@ -37,12 +37,30 @@ export interface DatomRow {
 export interface EntityDiffRow {
   e: string;
   entityLabel?: string | null;
+  prevE?: string | null;
+  prevTx?: number | null;
   a: string;
   change: 'added' | 'modified' | 'retracted' | string;
   before?: string | null;
   after?: string | null;
   tx: number;
   txInstant?: string | null;
+}
+
+export interface UnchangedAttrRow {
+  a: string;
+  v: string;
+}
+
+export interface EntityDiffHunk {
+  e: string;
+  entityLabel?: string | null;
+  prevE?: string | null;
+  prevTx?: number | null;
+  tx: number;
+  txInstant?: string | null;
+  changes: EntityDiffRow[];
+  unchanged: UnchangedAttrRow[];
 }
 
 export interface BoundedRows<T> {
@@ -65,7 +83,8 @@ export interface DatomicPanelSnapshot {
   tPoints?: number[];
   transactions?: DatomicTransactionSummary[];
   presets?: DatomicStepPreset[];
-  diffCounts?: { added: number; modified: number; retracted: number };
+  diffCounts?: { added: number; modified: number; retracted: number; unchanged?: number };
+  entityHunks?: EntityDiffHunk[];
   entityDiffs?: BoundedRows<EntityDiffRow>;
   txDatoms?: BoundedRows<DatomRow>;
   datomsTable?: BoundedRows<DatomRow>;
