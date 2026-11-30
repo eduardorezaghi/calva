@@ -42,6 +42,7 @@ export interface StateFlowStep {
   elapsedMs?: number | null;
   changes?: StateFlowStepChanges | null;
   matches?: StateFlowMatchRecord[];
+  bindings?: UiValueNode | null;
   stateAfter?: UiValueNode | null;
 }
 
@@ -61,13 +62,25 @@ export interface StateFlowTimeline {
   totalMs?: number | null;
   assertions?: { pass?: number; fail?: number };
   cumulative?: StateFlowStepChanges | null;
+  bindings?: UiValueNode | null;
   finalState?: StateFlowWorldSummary | null;
   steps?: StateFlowStep[];
+}
+
+export interface StateFlowReplStep {
+  idx: number;
+  elapsedMs?: number | null;
+  datomic?: Record<string, StateFlowDatomicDelta>;
+  newLogs?: number;
+  events?: string[];
+  newBindings?: string[];
 }
 
 export interface StateFlowReplState extends StateFlowWorldSummary {
   testVar?: string | null;
   staleCode?: boolean;
+  bindings?: UiValueNode | null;
+  replSteps?: StateFlowReplStep[];
 }
 
 export interface StateFlowSnapshot {
@@ -384,6 +397,21 @@ function buildStepDetailNodes(step: StateFlowStep, idPrefix: string): StateFlowN
     });
   }
 
+  if (step.bindings && step.bindings.children && step.bindings.children.length > 0) {
+    details.push({
+      id: `${idPrefix}/bindings`,
+      label: `Bound vars (${step.bindings.count ?? step.bindings.children.length})`,
+      description: step.bindings.preview,
+      tooltipHeader: `Vars bound in "${step.flow}"`,
+      tooltipEdn: step.bindings.edn,
+      icon: 'field',
+      collapsible: 'collapsed',
+      contextValue: 'stateFlow.value',
+      edn: step.bindings.edn,
+      children: buildValueNodes(step.bindings, `${idPrefix}/bindings`),
+    });
+  }
+
   if (step.stateAfter && step.stateAfter.children && step.stateAfter.children.length > 0) {
     details.push({
       id: `${idPrefix}/state-after`,
@@ -400,6 +428,59 @@ function buildStepDetailNodes(step: StateFlowStep, idPrefix: string): StateFlowN
   }
 
   return details;
+}
+
+function buildReplStepNodes(steps: StateFlowReplStep[]): StateFlowNodeSpec[] {
+  return steps.map((st, idx) => {
+    const id = `repl/step/${st.idx ?? idx}`;
+    const badges: string[] = [];
+    if (st.elapsedMs !== undefined && st.elapsedMs !== null) {
+      badges.push(`${st.elapsedMs}ms`);
+    }
+    const tx = Object.values(st.datomic ?? {}).reduce((sum, d) => sum + (d.delta || 0), 0);
+    if (tx > 0) {
+      badges.push(`+${tx}tx`);
+    }
+    if (st.newBindings && st.newBindings.length > 0) {
+      badges.push(`+${st.newBindings.length} vars`);
+    }
+    const label =
+      st.newBindings && st.newBindings.length > 0
+        ? `#${idx + 1} bind ${st.newBindings.slice(0, 4).join(', ')}${
+            st.newBindings.length > 4 ? ', …' : ''
+          }`
+        : st.events && st.events.length > 0
+        ? `#${idx + 1} ${st.events[0]}`
+        : `#${idx + 1} run-flows!`;
+    const children: StateFlowNodeSpec[] = [];
+    for (const [svc, d] of Object.entries(st.datomic ?? {})) {
+      children.push({
+        id: `${id}/db/${svc}`,
+        label: `datomic :${svc}`,
+        description: `+${d.delta}tx (${d.from}→${d.to})`,
+        icon: 'datomic',
+        collapsible: 'none',
+      });
+    }
+    (st.events ?? []).forEach((ev, eIdx) => {
+      children.push({
+        id: `${id}/ev/${eIdx}`,
+        label: ev,
+        icon: /HTTP -> [45]\d\d/.test(ev) ? 'event-warn' : 'event',
+        collapsible: 'none',
+        contextValue: 'stateFlow.value',
+        edn: ev,
+      });
+    });
+    return {
+      id,
+      label,
+      description: badges.join(' · '),
+      icon: 'step',
+      collapsible: children.length > 0 ? 'collapsed' : 'none',
+      children: children.length > 0 ? children : undefined,
+    };
+  });
 }
 
 function summarizeStepBadge(step: StateFlowStep): string {
@@ -431,6 +512,76 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
 
   const roots: StateFlowNodeSpec[] = [];
 
+  // Interactive REPL State (shown FIRST when active so live `(nu/run-flows!)` vars are immediately visible!)
+  if (snapshot.replState) {
+    const rs = snapshot.replState;
+    const replChildren: StateFlowNodeSpec[] = [];
+    if (rs.staleCode) {
+      replChildren.push({
+        id: 'repl/stale',
+        label: 'Stale code detected',
+        description: 'Run (nu/refresh-and-reset!) to sync REPL state',
+        icon: 'warning',
+        collapsible: 'none',
+      });
+    }
+    if (rs.bindings && rs.bindings.children && rs.bindings.children.length > 0) {
+      replChildren.push({
+        id: 'repl/bindings',
+        label: `Bound Vars (${rs.bindings.count ?? rs.bindings.children.length})`,
+        description: rs.bindings.preview,
+        tooltipHeader: 'Accumulated Vars from (nu/run-flows!)',
+        tooltipEdn: rs.bindings.edn,
+        icon: 'field',
+        collapsible: 'expanded',
+        contextValue: 'stateFlow.value',
+        edn: rs.bindings.edn,
+        children: buildValueNodes(rs.bindings, 'repl/bindings'),
+      });
+    }
+    const worldNodes = buildWorldNodes(rs, 'repl/state');
+    if (worldNodes.length > 0) {
+      replChildren.push({
+        id: 'repl/world',
+        label: 'World State',
+        description: `${rs.custom?.count ?? 0} user keys · ${
+          rs.systemKeys?.length ?? 0
+        } components`,
+        icon: 'section-state',
+        collapsible: rs.bindings?.children?.length ? 'collapsed' : 'expanded',
+        contextValue: 'stateFlow.section',
+        children: worldNodes,
+      });
+    }
+    if (rs.replSteps && rs.replSteps.length > 0) {
+      replChildren.push({
+        id: 'repl/steps',
+        label: `REPL Steps (${rs.replSteps.length})`,
+        icon: 'section-steps',
+        collapsible: 'collapsed',
+        contextValue: 'stateFlow.section',
+        children: buildReplStepNodes(rs.replSteps),
+      });
+    }
+    const bindCount = rs.bindings?.count ?? rs.bindings?.children?.length ?? 0;
+    const stepCount = rs.replSteps?.length ?? 0;
+    const testName = rs.testVar ? rs.testVar.replace(/^#'/, '').split('/').pop() : 'REPL';
+    const descParts = [
+      testName,
+      bindCount > 0 ? `${bindCount} vars` : '',
+      stepCount > 0 ? `${stepCount} steps` : '',
+    ].filter(Boolean);
+    roots.push({
+      id: 'repl/root',
+      label: 'Interactive REPL State',
+      description: descParts.join(' · '),
+      icon: 'section-repl',
+      collapsible: 'expanded',
+      contextValue: 'stateFlow.section',
+      children: replChildren,
+    });
+  }
+
   if (snapshot.timeline) {
     const tl = snapshot.timeline;
     const pass = tl.assertions?.pass ?? 0;
@@ -449,7 +600,23 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
 
     const runChildren: StateFlowNodeSpec[] = [];
 
-    // 1. Accumulated World State (like Python Debugger "Variables")
+    // 1. Bound Vars (all locals bound via [:let ...] and [x (flow ...)] during the defflow!)
+    if (tl.bindings && tl.bindings.children && tl.bindings.children.length > 0) {
+      runChildren.push({
+        id: 'timeline/bindings',
+        label: `Bound Vars (${tl.bindings.count ?? tl.bindings.children.length})`,
+        description: tl.bindings.preview,
+        tooltipHeader: `Bound Vars in ${tl.flow}`,
+        tooltipEdn: tl.bindings.edn,
+        icon: 'field',
+        collapsible: 'expanded',
+        contextValue: 'stateFlow.value',
+        edn: tl.bindings.edn,
+        children: buildValueNodes(tl.bindings, 'timeline/bindings'),
+      });
+    }
+
+    // 2. Accumulated World State (like Python Debugger "Variables")
     if (tl.finalState) {
       const worldChildren = buildWorldNodes(
         tl.finalState,
@@ -464,14 +631,14 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
             tl.finalState.systemKeys?.length ?? 0
           } components`,
           icon: 'section-state',
-          collapsible: 'expanded',
+          collapsible: tl.bindings?.children?.length ? 'collapsed' : 'expanded',
           contextValue: 'stateFlow.section',
           children: worldChildren,
         });
       }
     }
 
-    // 2. Flow Stack & Mutations (like Python Debugger "Call Stack")
+    // 3. Flow Stack & Mutations (like Python Debugger "Call Stack")
     const steps = (tl.steps ?? []).filter((s) => s.depth > 1 || (tl.steps?.length ?? 0) === 1);
     if (steps.length > 0) {
       runChildren.push({
@@ -491,7 +658,7 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
             label: `${indent}${step.flow}`,
             description: summarizeStepBadge(step),
             tooltipHeader: step.flow,
-            tooltipEdn: step.stateAfter?.edn,
+            tooltipEdn: step.stateAfter?.edn ?? step.bindings?.edn,
             icon: hasFail ? 'match-fail' : 'step',
             collapsible: details.length > 0 ? (hasFail ? 'expanded' : 'collapsed') : 'none',
             contextValue: 'stateFlow.step',
@@ -511,31 +678,6 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
       collapsible: 'expanded',
       contextValue: 'stateFlow.section',
       children: runChildren,
-    });
-  }
-
-  // 3. Interactive REPL State (@cljdev.state-flow/state from nu/reset-state! & nu/run-flows!)
-  if (snapshot.replState) {
-    const rs = snapshot.replState;
-    const replChildren: StateFlowNodeSpec[] = [];
-    if (rs.staleCode) {
-      replChildren.push({
-        id: 'repl/stale',
-        label: 'Stale code detected',
-        description: 'Run (nu/refresh-and-reset!) to sync REPL state',
-        icon: 'warning',
-        collapsible: 'none',
-      });
-    }
-    replChildren.push(...buildWorldNodes(rs, 'repl/state'));
-    roots.push({
-      id: 'repl/root',
-      label: 'Interactive REPL State',
-      description: rs.testVar ? rs.testVar.replace(/^#'/, '') : '@cljdev.state-flow/state',
-      icon: 'section-repl',
-      collapsible: 'expanded',
-      contextValue: 'stateFlow.section',
-      children: replChildren,
     });
   }
 

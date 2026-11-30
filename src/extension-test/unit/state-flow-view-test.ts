@@ -106,6 +106,48 @@ describe('state-flow sidebar view model', () => {
         clock: '2026-10-23T10:00:00Z',
         datomic: { system: 1012 },
         systemKeys: ['clock'],
+        bindings: {
+          kind: 'map',
+          count: 2,
+          preview: 'customer-id, charge-request',
+          edn: '{customer-id #uuid "4bb41d5d-...", charge-request {:principal 1000M}}',
+          children: [
+            {
+              kind: 'scalar',
+              key: 'customer-id',
+              preview: '#uuid "4bb41d5d-..."',
+              edn: '#uuid "4bb41d5d-..."',
+              generated: false,
+            },
+            {
+              kind: 'map',
+              key: 'charge-request',
+              count: 1,
+              preview: '{:principal 1000M}',
+              edn: '{:principal 1000M}',
+              generated: false,
+              children: [
+                {
+                  kind: 'scalar',
+                  key: ':principal',
+                  preview: '1000M',
+                  edn: '1000M',
+                  generated: false,
+                },
+              ],
+            },
+          ],
+        },
+        replSteps: [
+          {
+            idx: 0,
+            elapsedMs: 14,
+            datomic: { system: { delta: 2, from: 1010, to: 1012 } },
+            newLogs: 1,
+            events: ['HTTP POST /api/v1/commands'],
+            newBindings: ['customer-id', 'charge-request'],
+          },
+        ],
         custom: null,
       },
     };
@@ -113,7 +155,20 @@ describe('state-flow sidebar view model', () => {
     const roots = buildStateFlowTree(snapshot);
     expectLib.expect(roots.length).toBe(2);
 
-    const tlRoot = roots[0];
+    const replRoot = roots[0];
+    expectLib.expect(replRoot.label).toBe('Interactive REPL State');
+    expectLib.expect(replRoot.description).toContain('2 vars');
+    expectLib.expect(replRoot.description).toContain('1 steps');
+    expectLib.expect(replRoot.children?.[0].icon).toBe('warning');
+    const replBindings = replRoot.children?.find((c) => c.id === 'repl/bindings');
+    expectLib.expect(replBindings?.label).toBe('Bound Vars (2)');
+    expectLib
+      .expect(replBindings?.children?.map((c) => c.label))
+      .toEqual(['customer-id', 'charge-request']);
+    const replSteps = replRoot.children?.find((c) => c.id === 'repl/steps');
+    expectLib.expect(replSteps?.label).toBe('REPL Steps (1)');
+
+    const tlRoot = roots[1];
     expectLib.expect(tlRoot.label).toBe('set-custom-available-threshold-happy-path-test');
     expectLib.expect(tlRoot.icon).toBe('run-fail');
     expectLib.expect(tlRoot.description).toContain('FAIL');
@@ -136,9 +191,5 @@ describe('state-flow sidebar view model', () => {
     expectLib.expect(step0?.line).toBe(30);
     expectLib.expect(step0?.children?.some((c) => c.icon === 'event-warn')).toBe(true);
     expectLib.expect(step0?.children?.some((c) => c.icon === 'match-fail')).toBe(true);
-
-    const replRoot = roots[1];
-    expectLib.expect(replRoot.label).toBe('Interactive REPL State');
-    expectLib.expect(replRoot.children?.[0].icon).toBe('warning');
   });
 });
