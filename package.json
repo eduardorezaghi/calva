@@ -3024,6 +3024,27 @@
       },
       {
         "category": "Calva",
+        "command": "calva.datomic.refresh",
+        "title": "Datomic: Refresh Datoms & Diff",
+        "shortTitle": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.datomic.clear",
+        "title": "Datomic: Clear Captured Snapshots",
+        "shortTitle": "Clear",
+        "icon": "$(clear-all)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.datomic.openStepDiff",
+        "title": "Datomic: Open Datoms & Diff Panel",
+        "shortTitle": "Inspect Datoms Diff",
+        "icon": "$(diff)"
+      },
+      {
+        "category": "Calva",
         "command": "calva.addToInspector",
         "title": "Add Selection or Current Form to Inspector",
         "icon": "$(inspect)"
@@ -4522,6 +4543,16 @@
           "command": "calva.stateFlow.clear",
           "when": "view == calva.stateFlow",
           "group": "navigation@3"
+        },
+        {
+          "command": "calva.datomic.refresh",
+          "when": "view == calva.datomicView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "calva.datomic.clear",
+          "when": "view == calva.datomicView",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -4544,6 +4575,11 @@
           "command": "calva.stateFlow.copyEdn",
           "when": "view == calva.stateFlow && viewItem == stateFlow.value",
           "group": "inline@1"
+        },
+        {
+          "command": "calva.datomic.openStepDiff",
+          "when": "view == calva.stateFlow && viewItem == stateFlow.datomicStep",
+          "group": "inline@1"
         }
       ]
     },
@@ -4552,6 +4588,13 @@
         {
           "id": "calva",
           "title": "Calva",
+          "icon": "assets/images/calva-symbol-white.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "calva-datomic",
+          "title": "Datomic",
           "icon": "assets/images/calva-symbol-white.svg"
         }
       ]
@@ -4589,6 +4632,14 @@
           "id": "calva.stateFlow",
           "name": "State-Flow State",
           "icon": "assets/images/calva-symbol-white.svg",
+          "when": "calva:activated"
+        }
+      ],
+      "calva-datomic": [
+        {
+          "id": "calva.datomicView",
+          "name": "Datomic Datoms",
+          "type": "webview",
           "when": "calva:activated"
         }
       ]

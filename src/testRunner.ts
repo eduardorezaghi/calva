@@ -9,6 +9,7 @@ import * as replSession from './nrepl/repl-session';
 import * as getText from './util/get-text';
 import * as output from './results-output/output';
 import * as stateFlowView from './state-flow-view';
+import * as datomicPanel from './datomic-panel';
 import {
   cleanDiff,
   cleanStepLabel,
@@ -481,6 +482,7 @@ async function reportTests(
       run.end();
     }
     stateFlowView.scheduleRefreshFromSession(session, 100);
+    datomicPanel.scheduleDatomicRefresh(session, 120, false);
   }
 }
 

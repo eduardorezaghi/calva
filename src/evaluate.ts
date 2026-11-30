@@ -20,6 +20,7 @@ import * as customSnippets from './custom-snippets';
 import * as output from './results-output/output';
 import * as inspector from './providers/inspector';
 import * as stateFlowView from './state-flow-view';
+import * as datomicPanel from './datomic-panel';
 import * as stringResult from './util/string-result';
 import * as highlightExtension from './highlight/src/extension';
 import * as flareHandler from './flare-handler';
@@ -276,6 +277,7 @@ function appendResult(
   if (stateFlowView.getStateFlowViewProvider()?.isVisible()) {
     stateFlowView.scheduleRefreshFromSession(undefined, 250);
   }
+  datomicPanel.scheduleDatomicRefresh(undefined, 250, true);
   output.appendClojureEval(
     value,
     outputOptions,

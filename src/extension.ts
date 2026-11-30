@@ -20,6 +20,7 @@ import * as signature from './providers/signature';
 import * as namespaceQuickOpen from './providers/namespace-quick-open';
 import * as testRunner from './testRunner';
 import * as stateFlowView from './state-flow-view';
+import * as datomicPanel from './datomic-panel';
 import * as annotations from './providers/annotations';
 import * as evaluate from './evaluate';
 import * as refresh from './refresh';
@@ -165,6 +166,7 @@ async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(testController);
   testRunner.initialize(testController);
   stateFlowView.registerStateFlowView(context);
+  datomicPanel.registerDatomicPanelView(context);
 
   cljsLib.setStateValue('analytics', new analyticsModule.Analytics(context));
   void state.analytics().logGA4Pageview('/start');

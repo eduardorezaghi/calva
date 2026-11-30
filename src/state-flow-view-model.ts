@@ -134,10 +134,15 @@ export interface StateFlowNodeSpec {
   tooltipHeader?: string;
   icon: StateFlowNodeIcon;
   collapsible: 'none' | 'collapsed' | 'expanded';
-  contextValue?: 'stateFlow.value' | 'stateFlow.step' | 'stateFlow.section';
+  contextValue?:
+    | 'stateFlow.value'
+    | 'stateFlow.step'
+    | 'stateFlow.section'
+    | 'stateFlow.datomicStep';
   file?: string | null;
   line?: number | null;
   edn?: string;
+  datomicStepRange?: { svc: string; from: number; to: number };
   children?: StateFlowNodeSpec[];
 }
 
@@ -589,6 +594,8 @@ function buildStepDetailNodes(step: StateFlowStep, idPrefix: string): StateFlowN
         description: `+${d.delta}tx (${d.from}→${d.to})`,
         icon: 'datomic',
         collapsible: 'none',
+        contextValue: 'stateFlow.datomicStep',
+        datomicStepRange: { svc, from: d.from, to: d.to },
       });
     }
   }
@@ -706,6 +713,8 @@ function buildReplStepNodes(steps: StateFlowReplStep[]): StateFlowNodeSpec[] {
         description: `+${d.delta}tx (${d.from}→${d.to})`,
         icon: 'datomic',
         collapsible: 'none',
+        contextValue: 'stateFlow.datomicStep',
+        datomicStepRange: { svc, from: d.from, to: d.to },
       });
     }
     (st.events ?? []).forEach((ev, eIdx) => {

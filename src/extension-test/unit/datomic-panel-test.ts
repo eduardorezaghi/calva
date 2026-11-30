@@ -1,0 +1,127 @@
+import * as expectLib from 'expect';
+import {
+  buildDatomicQueryClj,
+  computeInlineDiffSegments,
+  DatomRow,
+  EntityDiffRow,
+  parseDatomicSnapshotEvalResult,
+  sortDatomRows,
+  sortEntityDiffRows,
+} from '../../datomic-panel-model';
+import { buildStateFlowTree } from '../../state-flow-view-model';
+
+describe('Datomic Datoms Table & Diff model', () => {
+  describe('buildDatomicQueryClj & parseDatomicSnapshotEvalResult', () => {
+    it('builds escaped Clojure query expressions with optional *1 capture', () => {
+      const clj = buildDatomicQueryClj(
+        {
+          dbId: 'sf:orders',
+          tBefore: 1002,
+          tAfter: 1015,
+          tableTarget: 'before',
+          filter: ':account/id "abc"',
+          includeSchema: true,
+          includeTxMeta: true,
+        },
+        true
+      );
+      expectLib.expect(clj).toContain('maybe-capture-star1!');
+      expectLib.expect(clj).toContain(':dbId "sf:orders"');
+      expectLib.expect(clj).toContain(':tBefore 1002');
+      expectLib.expect(clj).toContain(':tAfter 1015');
+      expectLib.expect(clj).toContain(':tableTarget "before"');
+      expectLib.expect(clj).toContain(':filter ":account/id \\"abc\\""');
+      expectLib.expect(clj).toContain(':includeSchema true');
+      expectLib.expect(clj).toContain(':includeTxMeta true');
+    });
+
+    it('parses EDN-quoted JSON strings returned by nREPL', () => {
+      const payload = {
+        available: true,
+        selectedDb: 'df:system',
+        tBefore: 1012,
+        tAfter: 1021,
+        diffCounts: { added: 4, modified: 1, retracted: 0 },
+      };
+      const ednWrapped = JSON.stringify(JSON.stringify(payload));
+      expectLib.expect(parseDatomicSnapshotEvalResult(ednWrapped)).toEqual(payload);
+      expectLib.expect(parseDatomicSnapshotEvalResult('nil')).toBeNull();
+    });
+  });
+
+  describe('computeInlineDiffSegments', () => {
+    it('isolates exact changed middle spans for modified Datomic values', () => {
+      const numDiff = computeInlineDiffSegments('1000M', '600M');
+      expectLib.expect(numDiff).toEqual({
+        prefix: '',
+        beforeChanged: '10',
+        afterChanged: '6',
+        suffix: '00M',
+      });
+
+      const refDiff = computeInlineDiffSegments(
+        '4101965621929968632 [:account-event/id 6b0dd1fc…]',
+        '4101965621929968638 [:account-event/id 6b0dd1fc…]'
+      );
+      expectLib.expect(refDiff).toEqual({
+        prefix: '410196562192996863',
+        beforeChanged: '2',
+        afterChanged: '8',
+        suffix: ' [:account-event/id 6b0dd1fc…]',
+      });
+    });
+  });
+
+  describe('sorting & State-Flow deep-link nodes', () => {
+    it('sorts numeric entity IDs numerically and groups modified -> added -> retracted', () => {
+      const diffs: EntityDiffRow[] = [
+        { e: '17592186045499', a: ':a/z', change: 'retracted', before: '1', tx: 1005 },
+        { e: '17592186045402', a: ':a/b', change: 'added', after: '2', tx: 1003 },
+        { e: '999', a: ':a/a', change: 'modified', before: '10', after: '20', tx: 1004 },
+      ];
+      expectLib
+        .expect(sortEntityDiffRows(diffs, 'change', true).map((r) => r.change))
+        .toEqual(['modified', 'added', 'retracted']);
+      expectLib
+        .expect(sortEntityDiffRows(diffs, 'e', true).map((r) => r.e))
+        .toEqual(['999', '17592186045402', '17592186045499']);
+
+      const datoms: DatomRow[] = [
+        { e: '100', a: ':x/b', v: '2', tx: 1009, added: true },
+        { e: '20', a: ':x/a', v: '1', tx: 1002, added: true },
+      ];
+      expectLib.expect(sortDatomRows(datoms, 'e', true).map((r) => r.e)).toEqual(['20', '100']);
+      expectLib.expect(sortDatomRows(datoms, 'tx', false).map((r) => r.tx)).toEqual([1009, 1002]);
+    });
+
+    it('attaches datomicStepRange metadata to State-Flow Datomic step nodes', () => {
+      const tree = buildStateFlowTree({
+        timeline: {
+          flow: 'decrease-line-test',
+          status: 'pass',
+          steps: [
+            {
+              idx: 0,
+              flow: 'Decrease the line',
+              depth: 2,
+              changes: {
+                datomic: {
+                  system: { delta: 3, from: 1018, to: 1021 },
+                },
+              },
+            },
+          ],
+        },
+      });
+      const stepsSection = tree[0]?.children?.find((c) => c.icon === 'section-steps');
+      const stepNode = stepsSection?.children?.[0];
+      const datomicChild = stepNode?.children?.find((c) => c.icon === 'datomic');
+      expectLib.expect(datomicChild?.contextValue).toBe('stateFlow.datomicStep');
+      expectLib.expect(datomicChild?.datomicStepRange).toEqual({
+        svc: 'system',
+        from: 1018,
+        to: 1021,
+      });
+    });
+  });
+});

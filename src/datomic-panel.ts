@@ -1,0 +1,996 @@
+import * as crypto from 'crypto';
+import * as vscode from 'vscode';
+import * as util from './utilities';
+import * as nrepl from './nrepl';
+import * as replSession from './nrepl/repl-session';
+import {
+  buildDatomicQueryClj,
+  DatomicPanelSnapshot,
+  DatomicQueryOptions,
+  parseDatomicSnapshotEvalResult,
+} from './datomic-panel-model';
+
+async function resolveWorkspaceFile(file: string): Promise<vscode.Uri | undefined> {
+  if (!file) {
+    return undefined;
+  }
+  if (file.startsWith('file://')) {
+    return vscode.Uri.parse(file);
+  }
+  if (file.startsWith('/')) {
+    return vscode.Uri.file(file);
+  }
+  const matches = await vscode.workspace.findFiles(
+    `**/${file}`,
+    '**/{.git,target,node_modules}/**',
+    1
+  );
+  return matches[0];
+}
+
+export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = 'calva.datomicView';
+
+  private view?: vscode.WebviewView;
+  private queryOpts: DatomicQueryOptions = {
+    presetId: 'all',
+    tableTarget: 'after',
+    includeSchema: false,
+    includeTxMeta: false,
+    maxRows: 500,
+  };
+  private lastSnapshot: DatomicPanelSnapshot | null = null;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private refreshing = false;
+  private pendingCaptureStar1 = false;
+  private queuedRefresh?: {
+    session?: nrepl.NReplSession;
+    captureStar1: boolean;
+    resetRange: boolean;
+  };
+
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    webviewView.webview.options = {
+      enableScripts: true,
+    };
+    webviewView.webview.html = this.buildHtml(webviewView.webview);
+
+    webviewView.webview.onDidReceiveMessage((msg) => {
+      switch (msg?.type) {
+        case 'ready':
+          if (this.lastSnapshot) {
+            void this.postSnapshot(this.lastSnapshot);
+          }
+          if (util.getConnectedState()) {
+            this.scheduleRefresh(undefined, 30, true);
+          }
+          break;
+
+        case 'query': {
+          const presetId = typeof msg.presetId === 'string' ? msg.presetId : 'custom';
+          const isAll = presetId === 'all';
+          this.queryOpts = {
+            ...this.queryOpts,
+            dbId: msg.dbId || undefined,
+            presetId,
+            tBefore: !isAll && typeof msg.tBefore === 'number' ? msg.tBefore : undefined,
+            tAfter: !isAll && typeof msg.tAfter === 'number' ? msg.tAfter : undefined,
+            tableTarget: msg.tableTarget === 'before' ? 'before' : 'after',
+            filter: typeof msg.filter === 'string' ? msg.filter : '',
+            includeSchema: Boolean(msg.includeSchema),
+            includeTxMeta: Boolean(msg.includeTxMeta),
+          };
+          void this.refreshFromSession(undefined, false);
+          break;
+        }
+
+        case 'copy':
+          if (typeof msg.text === 'string' && msg.text.length > 0) {
+            void vscode.env.clipboard.writeText(msg.text);
+            void vscode.window.setStatusBarMessage('Copied Datomic EDN to clipboard', 2000);
+          }
+          break;
+
+        case 'jump':
+          if (typeof msg.file === 'string' && typeof msg.line === 'number') {
+            void this.jumpToSource(msg.file, msg.line);
+          }
+          break;
+      }
+    });
+
+    webviewView.onDidChangeVisibility(() => {
+      if (webviewView.visible && util.getConnectedState()) {
+        this.scheduleRefresh(undefined, 50, true);
+      }
+    });
+  }
+
+  public isVisible(): boolean {
+    return Boolean(this.view?.visible);
+  }
+
+  public async openStepRange(svc: string, tBefore: number, tAfter: number): Promise<void> {
+    this.queryOpts = {
+      ...this.queryOpts,
+      dbId: svc,
+      presetId: 'step',
+      tBefore,
+      tAfter,
+    };
+    await vscode.commands.executeCommand('calva.datomicView.focus');
+    await this.refreshFromSession(undefined, false);
+    if (this.view) {
+      void this.view.webview.postMessage({ type: 'setMode', mode: 'diff' });
+    }
+  }
+
+  public scheduleRefresh(session?: nrepl.NReplSession, delayMs = 180, captureStar1 = false): void {
+    if (captureStar1) {
+      this.pendingCaptureStar1 = true;
+    }
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+    }
+    this.refreshTimer = setTimeout(() => {
+      const cap = this.pendingCaptureStar1;
+      this.pendingCaptureStar1 = false;
+      void this.refreshFromSession(session, cap);
+    }, delayMs);
+  }
+
+  public async refreshFromSession(
+    session?: nrepl.NReplSession,
+    captureStar1 = false,
+    resetRange = false
+  ): Promise<void> {
+    if (resetRange) {
+      this.queryOpts.presetId = 'all';
+      this.queryOpts.tBefore = undefined;
+      this.queryOpts.tAfter = undefined;
+    }
+    if (!util.getConnectedState()) {
+      return;
+    }
+    if (this.refreshing) {
+      this.queuedRefresh = {
+        session: session ?? this.queuedRefresh?.session,
+        captureStar1: captureStar1 || Boolean(this.queuedRefresh?.captureStar1),
+        resetRange: resetRange || Boolean(this.queuedRefresh?.resetRange),
+      };
+      return;
+    }
+    const sess = session ?? replSession.getSession(util.tryToGetActiveTextEditor()?.document);
+    if (!sess) {
+      return;
+    }
+    this.refreshing = true;
+    try {
+      const clj = buildDatomicQueryClj(this.queryOpts, captureStar1);
+      const raw = await sess.eval(clj, 'user', {
+        pprintOptions: { enabled: false },
+      }).value;
+      const snap = parseDatomicSnapshotEvalResult(raw);
+      if (snap) {
+        this.lastSnapshot = snap;
+        if (this.view) {
+          const dc = snap.diffCounts;
+          const totalChanges = dc ? (dc.added || 0) + (dc.modified || 0) + (dc.retracted || 0) : 0;
+          this.view.description = snap.available
+            ? `t ${snap.tBefore ?? 0}→${snap.tAfter ?? 0} · ${totalChanges} changes`
+            : undefined;
+          await this.postSnapshot(snap);
+        }
+      }
+    } catch {
+      // Ignore transient eval errors if session disconnects mid-query
+    } finally {
+      this.refreshing = false;
+      if (this.queuedRefresh) {
+        const next = this.queuedRefresh;
+        this.queuedRefresh = undefined;
+        void this.refreshFromSession(next.session, next.captureStar1, next.resetRange);
+      }
+    }
+  }
+
+  public async clear(): Promise<void> {
+    this.queryOpts = {
+      presetId: 'all',
+      tableTarget: 'after',
+      includeSchema: false,
+      includeTxMeta: false,
+      maxRows: 500,
+    };
+    this.lastSnapshot = {
+      available: false,
+      reason: 'Cleared. Run a defflow or evaluate a Datomic tx.',
+    };
+    if (util.getConnectedState()) {
+      const sess = replSession.getSession(util.tryToGetActiveTextEditor()?.document);
+      if (sess) {
+        try {
+          await sess.eval(
+            `(when-let [c (try (requiring-resolve 'cljdev.datomic-inspector/clear!) (catch Throwable _ nil))] (c))`,
+            'user',
+            { pprintOptions: { enabled: false } }
+          ).value;
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    if (this.view) {
+      this.view.description = undefined;
+      await this.postSnapshot(this.lastSnapshot);
+    }
+  }
+
+  private async postSnapshot(snapshot: DatomicPanelSnapshot): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    await this.view.webview.postMessage({
+      type: 'snapshot',
+      snapshot,
+      opts: this.queryOpts,
+    });
+  }
+
+  private async jumpToSource(file: string, line: number): Promise<void> {
+    const uri = await resolveWorkspaceFile(file);
+    if (!uri) {
+      return;
+    }
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const editor = await vscode.window.showTextDocument(doc, { preserveFocus: false });
+    const pos = new vscode.Position(Math.max(0, line - 1), 0);
+    editor.selection = new vscode.Selection(pos, pos);
+    editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+  }
+
+  private buildHtml(webview: vscode.Webview): string {
+    const nonce = crypto.randomBytes(16).toString('base64');
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style nonce="${nonce}">
+  :root {
+    --bg: var(--vscode-panel-background, var(--vscode-editor-background));
+    --fg: var(--vscode-foreground);
+    --muted: var(--vscode-descriptionForeground);
+    --border: var(--vscode-panel-border, rgba(128,128,128,0.22));
+    --header-bg: var(--vscode-editorGroupHeader-tabsBackground, rgba(128,128,128,0.08));
+    --hover-bg: var(--vscode-list-hoverBackground, rgba(128,128,128,0.12));
+    --input-bg: var(--vscode-input-background);
+    --input-fg: var(--vscode-input-foreground);
+    --input-border: var(--vscode-input-border, rgba(128,128,128,0.3));
+    --added-fg: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
+    --removed-fg: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c);
+    --modified-fg: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
+    --gen-fg: var(--vscode-terminal-ansiMagenta, #c586c0);
+    --accent: var(--vscode-textLink-foreground, #4daafc);
+    --mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, sans-serif);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--header-bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  select, input[type="text"] {
+    background: var(--input-bg);
+    color: var(--input-fg);
+    border: 1px solid var(--input-border);
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-size: 11.5px;
+    height: 23px;
+    outline: none;
+  }
+  select:focus, input[type="text"]:focus {
+    border-color: var(--vscode-focusBorder, var(--accent));
+  }
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--input-border);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .seg button {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    padding: 2px 8px;
+    font-size: 11px;
+    height: 21px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg button + button {
+    border-left: 1px solid var(--input-border);
+  }
+  .seg button.active {
+    background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.24));
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .lbl {
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(77, 170, 252, 0.16);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .counts {
+    display: inline-flex;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 11px;
+    margin-left: auto;
+  }
+  .c-add { color: var(--added-fg); }
+  .c-mod { color: var(--modified-fg); }
+  .c-rem { color: var(--removed-fg); }
+  .jump-btn {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--input-border);
+    border-radius: 3px;
+    height: 23px;
+    padding: 0 6px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .table-wrap {
+    flex: 1;
+    overflow: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--header-bg);
+    color: var(--muted);
+    font-weight: 600;
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  thead th:hover { color: var(--fg); }
+  tbody tr {
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr:hover {
+    background: var(--hover-bg);
+  }
+  td {
+    padding: 4px 8px;
+    vertical-align: top;
+    line-height: 1.35;
+  }
+  td.col-op {
+    width: 78px;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  td.col-e {
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  td.col-e:hover .eid {
+    text-decoration: underline;
+    color: var(--accent);
+  }
+  .eref {
+    color: var(--muted);
+    font-size: 10.5px;
+    margin-left: 5px;
+  }
+  td.col-a {
+    color: var(--accent);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  td.col-a:hover { text-decoration: underline; }
+  td.col-v {
+    word-break: break-word;
+    cursor: pointer;
+  }
+  td.col-tx {
+    color: var(--muted);
+    white-space: nowrap;
+    width: 72px;
+  }
+  tr.row-added td.col-op { color: var(--added-fg); }
+  tr.row-retracted td.col-op { color: var(--removed-fg); }
+  tr.row-retracted td.col-v { color: var(--muted); text-decoration: line-through; }
+  tr.row-modified td.col-op { color: var(--modified-fg); }
+  .diff-before {
+    background: rgba(241, 76, 76, 0.22);
+    color: var(--removed-fg);
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+  .diff-after {
+    background: rgba(115, 201, 145, 0.22);
+    color: var(--added-fg);
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+  .gen-tok {
+    color: var(--gen-fg);
+  }
+  .empty {
+    padding: 28px 18px;
+    color: var(--muted);
+    font-family: var(--vscode-font-family, sans-serif);
+    font-size: 12.5px;
+  }
+  .footer-note {
+    padding: 4px 10px;
+    color: var(--muted);
+    font-size: 11px;
+    border-top: 1px solid var(--border);
+    background: var(--header-bg);
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <select id="dbSelect" title="Datomic database source"></select>
+    <select id="presetSelect" title="Step / transaction range preset"></select>
+    <button id="jumpBtn" class="jump-btn" title="Jump to step in source" style="display:none">↗ Step</button>
+    <span class="lbl">t:</span>
+    <select id="tBeforeSelect" title="db-before basis-t"></select>
+    <span class="lbl">→</span>
+    <select id="tAfterSelect" title="db-after basis-t"></select>
+
+    <div class="seg" id="modeSeg">
+      <button data-mode="diff" class="active">Diff (before → after)</button>
+      <button data-mode="tx">Tx Datoms</button>
+      <button data-mode="table">Datoms Table</button>
+    </div>
+
+    <div class="seg" id="tableTargetSeg" style="display:none">
+      <button data-target="after" class="active">db-after</button>
+      <button data-target="before">db-before</button>
+    </div>
+
+    <input id="filterInput" type="text" placeholder="Filter E / :attr / value…" style="width:170px">
+    <span id="chipSlot"></span>
+
+    <label class="chk"><input type="checkbox" id="txMetaChk"> txInstant</label>
+    <label class="chk"><input type="checkbox" id="schemaChk"> schema</label>
+
+    <span class="counts" id="countsSlot"></span>
+  </div>
+
+  <div class="table-wrap" id="tableWrap">
+    <div class="empty">Connect to an nREPL and run a <code>defflow</code>, <code>(nu/reset-state!)</code>, or Datomic transaction to inspect datoms and diffs.</div>
+  </div>
+  <div class="footer-note" id="footerSlot" style="display:none"></div>
+
+<script nonce="${nonce}">
+(function() {
+  const vscode = acquireVsCodeApi();
+  let snap = null;
+  let selectedPresetId = 'all';
+  let mode = 'diff'; // 'diff' | 'tx' | 'table'
+  let tableTarget = 'after';
+  let sortCol = 'e';
+  let sortAsc = true;
+  let chipFilter = '';
+  let filterTimer = null;
+
+  const dbSelect = document.getElementById('dbSelect');
+  const presetSelect = document.getElementById('presetSelect');
+  const jumpBtn = document.getElementById('jumpBtn');
+  const tBeforeSelect = document.getElementById('tBeforeSelect');
+  const tAfterSelect = document.getElementById('tAfterSelect');
+  const modeSeg = document.getElementById('modeSeg');
+  const tableTargetSeg = document.getElementById('tableTargetSeg');
+  const filterInput = document.getElementById('filterInput');
+  const chipSlot = document.getElementById('chipSlot');
+  const txMetaChk = document.getElementById('txMetaChk');
+  const schemaChk = document.getElementById('schemaChk');
+  const countsSlot = document.getElementById('countsSlot');
+  const tableWrap = document.getElementById('tableWrap');
+  const footerSlot = document.getElementById('footerSlot');
+
+  function esc(s) {
+    if (s === null || s === undefined) return '';
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function styleGenerated(htmlStr) {
+    return htmlStr.replace(/(:?[\\w.*+-]*__generated[\\w.*+-]*)/g, '<span class="gen-tok">$1</span>');
+  }
+
+  function diffSegments(before, after) {
+    if (before === after) return { prefix: before, bMid: '', aMid: '', suffix: '' };
+    const minLen = Math.min(before.length, after.length);
+    let p = 0;
+    while (p < minLen && before.charCodeAt(p) === after.charCodeAt(p)) p++;
+    let s = 0;
+    const maxS = minLen - p;
+    while (s < maxS && before.charCodeAt(before.length - 1 - s) === after.charCodeAt(after.length - 1 - s)) s++;
+    return {
+      prefix: before.slice(0, p),
+      bMid: before.slice(p, before.length - s),
+      aMid: after.slice(p, after.length - s),
+      suffix: s > 0 ? before.slice(before.length - s) : ''
+    };
+  }
+
+  function cmpEid(a, b) {
+    if (a === b) return 0;
+    if (a.length !== b.length && /^\\d+$/.test(a) && /^\\d+$/.test(b)) return a.length - b.length;
+    return a.localeCompare(b);
+  }
+
+  function sortRows(rows, isEntityDiff) {
+    const dir = sortAsc ? 1 : -1;
+    const rank = { modified: 0, added: 1, retracted: 2 };
+    return rows.slice().sort((r1, r2) => {
+      let c = 0;
+      if (sortCol === 'change' && isEntityDiff) {
+        c = ((rank[r1.change] ?? 9) - (rank[r2.change] ?? 9)) || cmpEid(r1.e, r2.e) || r1.a.localeCompare(r2.a);
+      } else if (sortCol === 'a') {
+        c = r1.a.localeCompare(r2.a) || cmpEid(r1.e, r2.e) || (r1.tx - r2.tx);
+      } else if (sortCol === 'tx') {
+        c = (r1.tx - r2.tx) || cmpEid(r1.e, r2.e) || r1.a.localeCompare(r2.a);
+      } else if (sortCol === 'v') {
+        const v1 = isEntityDiff ? (r1.after ?? r1.before ?? '') : (r1.v ?? '');
+        const v2 = isEntityDiff ? (r2.after ?? r2.before ?? '') : (r2.v ?? '');
+        c = v1.localeCompare(v2);
+      } else {
+        c = cmpEid(r1.e, r2.e) || r1.a.localeCompare(r2.a) || (r1.tx - r2.tx);
+      }
+      return c * dir;
+    });
+  }
+
+  function matchesClientChip(row) {
+    if (!chipFilter) return true;
+    return row.e === chipFilter || row.a === chipFilter;
+  }
+
+  function sendQuery(overrides) {
+    const isAll = ((overrides && overrides.presetId) || selectedPresetId) === 'all';
+    const payload = Object.assign({
+      type: 'query',
+      dbId: dbSelect.value || undefined,
+      presetId: selectedPresetId,
+      tBefore: isAll ? null : (tBeforeSelect.value ? Number(tBeforeSelect.value) : null),
+      tAfter: isAll ? null : (tAfterSelect.value ? Number(tAfterSelect.value) : null),
+      tableTarget: tableTarget,
+      filter: filterInput.value || '',
+      includeSchema: schemaChk.checked,
+      includeTxMeta: txMetaChk.checked
+    }, overrides || {});
+    vscode.postMessage(payload);
+  }
+
+  dbSelect.addEventListener('change', () => {
+    chipFilter = '';
+    selectedPresetId = 'all';
+    sendQuery({ dbId: dbSelect.value, presetId: 'all', tBefore: null, tAfter: null });
+  });
+
+  presetSelect.addEventListener('change', () => {
+    const chosenId = presetSelect.value;
+    selectedPresetId = chosenId;
+    const presets = (snap && snap.presets) || [];
+    const p = presets.find(x => x.id === chosenId);
+    if (chosenId === 'all') {
+      if (p) {
+        tBeforeSelect.value = String(p.tBefore);
+        tAfterSelect.value = String(p.tAfter);
+      }
+      updateJumpBtn();
+      sendQuery({ presetId: 'all', tBefore: null, tAfter: null });
+    } else if (p) {
+      tBeforeSelect.value = String(p.tBefore);
+      tAfterSelect.value = String(p.tAfter);
+      updateJumpBtn();
+      sendQuery({ presetId: p.id, tBefore: p.tBefore, tAfter: p.tAfter });
+    }
+  });
+
+  jumpBtn.addEventListener('click', () => {
+    const p = snap && snap.presets && snap.presets.find(x => x.id === presetSelect.value);
+    if (p && p.file && p.line) {
+      vscode.postMessage({ type: 'jump', file: p.file, line: p.line });
+    }
+  });
+
+  tBeforeSelect.addEventListener('change', () => {
+    selectedPresetId = 'custom';
+    sendQuery({
+      presetId: 'custom',
+      tBefore: Number(tBeforeSelect.value),
+      tAfter: Number(tAfterSelect.value)
+    });
+  });
+
+  tAfterSelect.addEventListener('change', () => {
+    selectedPresetId = 'custom';
+    sendQuery({
+      presetId: 'custom',
+      tBefore: Number(tBeforeSelect.value),
+      tAfter: Number(tAfterSelect.value)
+    });
+  });
+  txMetaChk.addEventListener('change', () => sendQuery());
+  schemaChk.addEventListener('change', () => sendQuery());
+
+  filterInput.addEventListener('input', () => {
+    if (filterTimer) clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => sendQuery(), 180);
+  });
+
+  modeSeg.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-mode]');
+    if (!btn) return;
+    mode = btn.dataset.mode;
+    for (const b of modeSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    tableTargetSeg.style.display = mode === 'table' ? 'inline-flex' : 'none';
+    renderTable();
+  });
+
+  tableTargetSeg.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-target]');
+    if (!btn) return;
+    tableTarget = btn.dataset.target;
+    for (const b of tableTargetSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    sendQuery({ tableTarget });
+  });
+
+  function updateJumpBtn() {
+    const p = snap && snap.presets && snap.presets.find(x => x.id === presetSelect.value);
+    if (p && p.file && p.line) {
+      jumpBtn.style.display = 'inline-block';
+      jumpBtn.title = 'Jump to ' + p.file + ':' + p.line;
+    } else {
+      jumpBtn.style.display = 'none';
+    }
+  }
+
+  function renderControls() {
+    if (!snap || !snap.available) {
+      countsSlot.innerHTML = '';
+      jumpBtn.style.display = 'none';
+      return;
+    }
+    // Databases
+    const dbs = snap.databases || [];
+    dbSelect.innerHTML = dbs.map(d =>
+      '<option value="' + esc(d.id) + '"' + (d.id === snap.selectedDb ? ' selected' : '') + '>' +
+      esc(d.label) + ' (' + (d.txCount || 0) + ' tx)</option>'
+    ).join('');
+
+    // tPoints
+    const pts = snap.tPoints || [];
+    const optsHtml = pts.map(t => '<option value="' + t + '">' + t + '</option>').join('');
+    tBeforeSelect.innerHTML = optsHtml;
+    tAfterSelect.innerHTML = optsHtml;
+    tBeforeSelect.value = String(snap.tBefore ?? snap.t0 ?? '');
+    tAfterSelect.value = String(snap.tAfter ?? snap.tLatest ?? '');
+
+    // Presets — match explicit selectedPresetId first so a step sharing [t0, tLatest]
+    // with All changes never snaps back to All changes when selected!
+    const presets = snap.presets || [];
+    let matchedId = null;
+    const byId = presets.find(p => p.id === selectedPresetId);
+    if (byId && byId.tBefore === snap.tBefore && byId.tAfter === snap.tAfter) {
+      matchedId = byId.id;
+    } else if (selectedPresetId !== 'all') {
+      const stepMatch = presets.find(p => p.id !== 'all' && p.tBefore === snap.tBefore && p.tAfter === snap.tAfter);
+      if (stepMatch) {
+        matchedId = stepMatch.id;
+        selectedPresetId = matchedId;
+      }
+    }
+    if (!matchedId && selectedPresetId !== 'custom') {
+      const anyMatch = presets.find(p => p.tBefore === snap.tBefore && p.tAfter === snap.tAfter);
+      if (anyMatch) {
+        matchedId = anyMatch.id;
+        selectedPresetId = matchedId;
+      }
+    }
+
+    let presetHtml = presets.map(p => {
+      const lbl = p.label.length > 60 ? p.label.slice(0, 59) + '…' : p.label;
+      return '<option value="' + esc(p.id) + '"' + (p.id === matchedId ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+    }).join('');
+    if (!matchedId) {
+      presetHtml = '<option value="custom" selected>Custom (t ' + snap.tBefore + ' → ' + snap.tAfter + ')</option>' + presetHtml;
+    }
+    presetSelect.innerHTML = presetHtml;
+    updateJumpBtn();
+
+    // Update table target toggle labels with exact basis-t values
+    const btnAfter = tableTargetSeg.querySelector('button[data-target="after"]');
+    const btnBefore = tableTargetSeg.querySelector('button[data-target="before"]');
+    if (btnAfter) btnAfter.textContent = 'db-after (t=' + snap.tAfter + ')';
+    if (btnBefore) btnBefore.textContent = 'db-before (t=' + snap.tBefore + ')';
+
+    // Counts badge
+    const dc = snap.diffCounts || { added: 0, modified: 0, retracted: 0 };
+    countsSlot.innerHTML =
+      '<span class="c-add">+' + (dc.added || 0) + '</span>' +
+      '<span class="c-mod">~' + (dc.modified || 0) + '</span>' +
+      '<span class="c-rem">-' + (dc.retracted || 0) + '</span>';
+  }
+
+  function renderChip() {
+    if (!chipFilter) {
+      chipSlot.innerHTML = '';
+      return;
+    }
+    chipSlot.innerHTML = '<span class="pill" id="activeChip" title="Click to clear filter">' + esc(chipFilter) + ' ×</span>';
+    document.getElementById('activeChip').addEventListener('click', () => {
+      chipFilter = '';
+      renderChip();
+      renderTable();
+    });
+  }
+
+  function th(col, label) {
+    const arrow = sortCol === col ? (sortAsc ? ' ▲' : ' ▼') : '';
+    return '<th data-sort="' + col + '">' + label + arrow + '</th>';
+  }
+
+  function renderTable() {
+    renderChip();
+    if (!snap || !snap.available) {
+      tableWrap.innerHTML = '<div class="empty">' + esc((snap && snap.reason) || 'No Datomic database active yet.') + '</div>';
+      footerSlot.style.display = 'none';
+      return;
+    }
+
+    if (mode === 'diff') {
+      const container = snap.entityDiffs || { rows: [], total: 0, truncated: 0 };
+      const rows = sortRows(container.rows.filter(matchesClientChip), true);
+      if (rows.length === 0) {
+        tableWrap.innerHTML = '<div class="empty">No entity differences between <code>db-before (t=' + snap.tBefore + ')</code> and <code>db-after (t=' + snap.tAfter + ')</code>. Switch to <b>Datoms Table</b> to inspect all current datoms.</div>';
+        footerSlot.style.display = 'none';
+        return;
+      }
+      const body = rows.map(r => {
+        const opBadge = r.change === 'added' ? '+ ADDED' : r.change === 'retracted' ? '- RETRACT' : '~ UPDATE';
+        let bHtml = '—';
+        let aHtml = '—';
+        if (r.change === 'modified' && r.before && r.after) {
+          const seg = diffSegments(r.before, r.after);
+          bHtml = styleGenerated(esc(seg.prefix) + '<span class="diff-before">' + esc(seg.bMid) + '</span>' + esc(seg.suffix));
+          aHtml = styleGenerated(esc(seg.prefix) + '<span class="diff-after">' + esc(seg.aMid) + '</span>' + esc(seg.suffix));
+        } else {
+          if (r.before) bHtml = styleGenerated(esc(r.before));
+          if (r.after) aHtml = styleGenerated(esc(r.after));
+        }
+        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + (r.after || r.before || 'nil') + ' ' + r.tx + ']';
+        return '<tr class="row-' + esc(r.change) + '">' +
+          '<td class="col-op">' + opBadge + '</td>' +
+          '<td class="col-e" data-chip="' + esc(r.e) + '" title="Click to filter by entity ' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
+            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
+          '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
+          '<td class="col-v" data-copy="' + esc(r.before || copyEdn) + '" title="Click to copy EDN">' + bHtml + '</td>' +
+          '<td class="col-v" data-copy="' + esc(r.after || copyEdn) + '" title="Click to copy EDN">' + aHtml + '</td>' +
+          '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
+          '</tr>';
+      }).join('');
+
+      tableWrap.innerHTML =
+        '<table><thead><tr>' +
+        th('change', 'Diff') +
+        th('e', 'Entity (E)') +
+        th('a', 'Attribute (A)') +
+        '<th>db-before (t=' + snap.tBefore + ')</th>' +
+        th('v', 'db-after (t=' + snap.tAfter + ')') +
+        th('tx', 'Tx (t)') +
+        '</tr></thead><tbody>' + body + '</tbody></table>';
+
+      footerSlot.textContent = 'Showing ' + rows.length + ' of ' + container.total + ' entity-attribute changes' +
+        (container.truncated > 0 ? ' (' + container.truncated + ' more — refine filter)' : '') +
+        ' · Click E or A to filter, click value to copy EDN';
+      footerSlot.style.display = 'block';
+    } else {
+      const container = (mode === 'tx' ? snap.txDatoms : snap.datomsTable) || { rows: [], total: 0, truncated: 0 };
+      const rows = sortRows(container.rows.filter(matchesClientChip), false);
+      if (rows.length === 0) {
+        tableWrap.innerHTML = '<div class="empty">No datoms matched the selected range/filter.</div>';
+        footerSlot.style.display = 'none';
+        return;
+      }
+      const body = rows.map(r => {
+        const cls = r.added ? 'row-added' : 'row-retracted';
+        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + r.v + ' ' + r.tx + ' ' + r.added + ']';
+        return '<tr class="' + cls + '">' +
+          (mode === 'tx' ? '<td class="col-op">' + (r.added ? '+ assert' : '- retract') + '</td>' : '') +
+          '<td class="col-e" data-chip="' + esc(r.e) + '" title="Click to filter by entity ' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
+            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
+          '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
+          '<td class="col-v" data-copy="' + esc(copyEdn) + '" title="Click to copy datom EDN">' + styleGenerated(esc(r.v)) + '</td>' +
+          '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
+          (mode === 'table' ? '<td class="col-tx">' + (r.added ? 'true' : 'false') + '</td>' : '') +
+          '</tr>';
+      }).join('');
+
+      tableWrap.innerHTML =
+        '<table><thead><tr>' +
+        (mode === 'tx' ? '<th>Op</th>' : '') +
+        th('e', 'E') +
+        th('a', 'Attribute (A)') +
+        th('v', 'Value (V)') +
+        th('tx', 'Tx (t)') +
+        (mode === 'table' ? '<th>Added</th>' : '') +
+        '</tr></thead><tbody>' + body + '</tbody></table>';
+
+      const targetLabel = mode === 'table'
+        ? ('db-' + (snap.tableTarget || 'after') + ' (t=' + (snap.tableTarget === 'before' ? snap.tBefore : snap.tAfter) + ')')
+        : ('tx-range (' + snap.tBefore + ', ' + snap.tAfter + ']');
+      footerSlot.textContent = targetLabel + ' · Showing ' + rows.length + ' of ' + container.total + ' datoms' +
+        (container.truncated > 0 ? ' (' + container.truncated + ' truncated — refine filter)' : '') +
+        ' · Click E or A to filter, click V to copy [e a v tx added]';
+      footerSlot.style.display = 'block';
+    }
+
+    // Attach table header sort & cell click handlers
+    for (const h of tableWrap.querySelectorAll('th[data-sort]')) {
+      h.addEventListener('click', () => {
+        const col = h.dataset.sort;
+        if (sortCol === col) sortAsc = !sortAsc;
+        else { sortCol = col; sortAsc = true; }
+        renderTable();
+      });
+    }
+    for (const cell of tableWrap.querySelectorAll('td[data-chip]')) {
+      cell.addEventListener('click', () => {
+        const val = cell.dataset.chip;
+        chipFilter = chipFilter === val ? '' : val;
+        renderTable();
+      });
+    }
+    for (const cell of tableWrap.querySelectorAll('td[data-copy]')) {
+      cell.addEventListener('click', () => {
+        vscode.postMessage({ type: 'copy', text: cell.dataset.copy });
+      });
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (msg?.type === 'snapshot') {
+      snap = msg.snapshot;
+      if (msg.opts && msg.opts.presetId) {
+        selectedPresetId = msg.opts.presetId;
+      }
+      renderControls();
+      renderTable();
+    } else if (msg?.type === 'setMode' && msg.mode) {
+      mode = msg.mode;
+      for (const b of modeSeg.querySelectorAll('button')) {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      }
+      tableTargetSeg.style.display = mode === 'table' ? 'inline-flex' : 'none';
+      renderTable();
+    }
+  });
+
+  vscode.postMessage({ type: 'ready' });
+})();
+</script>
+</body>
+</html>`;
+  }
+}
+
+let activeDatomicPanel: DatomicPanelViewProvider | undefined;
+
+export function getDatomicPanelProvider(): DatomicPanelViewProvider | undefined {
+  return activeDatomicPanel;
+}
+
+export function scheduleDatomicRefresh(
+  session?: nrepl.NReplSession,
+  delayMs = 180,
+  captureStar1 = false
+): void {
+  if (activeDatomicPanel?.isVisible()) {
+    activeDatomicPanel.scheduleRefresh(session, delayMs, captureStar1);
+  }
+}
+
+export function registerDatomicPanelView(
+  context: vscode.ExtensionContext
+): DatomicPanelViewProvider {
+  const provider = new DatomicPanelViewProvider();
+  activeDatomicPanel = provider;
+
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(DatomicPanelViewProvider.viewType, provider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.commands.registerCommand('calva.datomic.refresh', () => {
+      void provider.refreshFromSession(undefined, false, true);
+    }),
+    vscode.commands.registerCommand('calva.datomic.clear', () => {
+      void provider.clear();
+    }),
+    vscode.commands.registerCommand(
+      'calva.datomic.openStepDiff',
+      (
+        arg?: { datomicStepRange?: { svc: string; from: number; to: number } } | string,
+        tBefore?: number,
+        tAfter?: number
+      ) => {
+        if (typeof arg === 'string' && typeof tBefore === 'number' && typeof tAfter === 'number') {
+          void provider.openStepRange(arg, tBefore, tAfter);
+        } else if (arg && typeof arg === 'object' && arg.datomicStepRange) {
+          const r = arg.datomicStepRange;
+          void provider.openStepRange(r.svc, r.from, r.to);
+        } else {
+          void vscode.commands.executeCommand('calva.datomicView.focus');
+          void provider.refreshFromSession(undefined, false, true);
+        }
+      }
+    )
+  );
+
+  return provider;
+}

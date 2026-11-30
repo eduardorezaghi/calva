@@ -133,7 +133,17 @@ export class StateFlowTreeDataProvider implements vscode.TreeDataProvider<StateF
       item.tooltip = md;
     }
 
-    if (node.file && node.line) {
+    if (node.datomicStepRange) {
+      item.command = {
+        command: 'calva.datomic.openStepDiff',
+        title: 'Open Datomic Diff for Step',
+        arguments: [
+          node.datomicStepRange.svc,
+          node.datomicStepRange.from,
+          node.datomicStepRange.to,
+        ],
+      };
+    } else if (node.file && node.line) {
       item.command = {
         command: 'calva.stateFlow.jumpToLocation',
         title: 'Jump to Flow Step',
