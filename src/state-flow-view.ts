@@ -45,6 +45,14 @@ function iconForNode(kind: StateFlowNodeIcon): vscode.ThemeIcon {
       return new vscode.ThemeIcon('clock', new vscode.ThemeColor('terminal.ansiYellow'));
     case 'datomic':
       return new vscode.ThemeIcon('database', new vscode.ThemeColor('terminal.ansiCyan'));
+    case 'kafka':
+      return new vscode.ThemeIcon('mail', new vscode.ThemeColor('terminal.ansiYellow'));
+    case 'http':
+      return new vscode.ThemeIcon('globe', new vscode.ThemeColor('terminal.ansiBlue'));
+    case 'config':
+      return new vscode.ThemeIcon('settings-gear', new vscode.ThemeColor('terminal.ansiGreen'));
+    case 'fixture':
+      return new vscode.ThemeIcon('beaker', new vscode.ThemeColor('symbolIcon.variableForeground'));
     case 'event':
       return new vscode.ThemeIcon('zap', new vscode.ThemeColor('terminal.ansiBlue'));
     case 'event-warn':

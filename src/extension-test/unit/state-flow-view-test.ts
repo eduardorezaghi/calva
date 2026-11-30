@@ -1,6 +1,7 @@
 import * as expectLib from 'expect';
 import {
   buildStateFlowTree,
+  datastoreGroupLabel,
   parseStateFlowSnapshotEvalResult,
   StateFlowSnapshot,
 } from '../../state-flow-view-model';
@@ -105,16 +106,17 @@ describe('state-flow sidebar view model', () => {
         staleCode: true,
         clock: '2026-10-23T10:00:00Z',
         datomic: { system: 1012 },
-        systemKeys: ['clock'],
+        systemKeys: ['clock', 'datomic', 'producer', 'servlet'],
         bindings: {
           kind: 'map',
-          count: 2,
-          preview: 'customer-id, charge-request',
-          edn: '{customer-id #uuid "4bb41d5d-...", charge-request {:principal 1000M}}',
+          count: 5,
+          preview: 'customer-id, charge-request, http-response, delta, persisted-command',
+          edn: '{}',
           children: [
             {
               kind: 'scalar',
               key: 'customer-id',
+              component: 'fixture',
               preview: '#uuid "4bb41d5d-..."',
               edn: '#uuid "4bb41d5d-..."',
               generated: false,
@@ -122,6 +124,7 @@ describe('state-flow sidebar view model', () => {
             {
               kind: 'map',
               key: 'charge-request',
+              component: 'fixture',
               count: 1,
               preview: '{:principal 1000M}',
               edn: '{:principal 1000M}',
@@ -135,6 +138,35 @@ describe('state-flow sidebar view model', () => {
                   generated: false,
                 },
               ],
+            },
+            {
+              kind: 'map',
+              key: 'http-response',
+              component: 'http',
+              source: 'helpers.delta/with-delta servlet/request',
+              count: 2,
+              preview: '{:status 201, :body {:operations []}}',
+              edn: '{:status 201, :body {:operations []}}',
+              generated: false,
+            },
+            {
+              kind: 'map',
+              key: 'delta',
+              component: 'kafka',
+              count: 2,
+              preview: '{:consumed-messages nil, :produced-messages {}}',
+              edn: '{:consumed-messages nil, :produced-messages {}}',
+              generated: false,
+            },
+            {
+              kind: 'map',
+              key: 'persisted-command',
+              component: 'datastore',
+              source: 'aux.db/command-by-idempotency-key',
+              count: 1,
+              preview: '#:command{:id #uuid "01a2"}',
+              edn: '#:command{:id #uuid "01a2"}',
+              generated: false,
             },
           ],
         },
@@ -157,16 +189,36 @@ describe('state-flow sidebar view model', () => {
 
     const replRoot = roots[0];
     expectLib.expect(replRoot.label).toBe('Interactive REPL State');
-    expectLib.expect(replRoot.description).toContain('2 vars');
+    expectLib.expect(replRoot.description).toContain('5 vars');
     expectLib.expect(replRoot.description).toContain('1 steps');
     expectLib.expect(replRoot.children?.[0].icon).toBe('warning');
-    const replBindings = replRoot.children?.find((c) => c.id === 'repl/bindings');
-    expectLib.expect(replBindings?.label).toBe('Bound Vars (2)');
+    const dsGroup = replRoot.children?.find((c) => c.id === 'repl/bindings/datastore');
+    expectLib.expect(dsGroup?.label).toBe('Datomic (1)');
+    expectLib.expect(dsGroup?.children?.map((c) => c.label)).toEqual(['persisted-command']);
     expectLib
-      .expect(replBindings?.children?.map((c) => c.label))
+      .expect(dsGroup?.children?.[0].tooltipHeader)
+      .toContain('aux.db/command-by-idempotency-key');
+
+    const kafkaGroup = replRoot.children?.find((c) => c.id === 'repl/bindings/kafka');
+    expectLib.expect(kafkaGroup?.label).toBe('Kafka / Messages (1)');
+    expectLib.expect(kafkaGroup?.children?.map((c) => c.label)).toEqual(['delta']);
+
+    const httpGroup = replRoot.children?.find((c) => c.id === 'repl/bindings/http');
+    expectLib.expect(httpGroup?.label).toBe('HTTP / Servlet (1)');
+    expectLib.expect(httpGroup?.children?.map((c) => c.label)).toEqual(['http-response']);
+
+    const fixGroup = replRoot.children?.find((c) => c.id === 'repl/bindings/fixture');
+    expectLib.expect(fixGroup?.label).toBe('Fixtures & Locals (2)');
+    expectLib
+      .expect(fixGroup?.children?.map((c) => c.label))
       .toEqual(['customer-id', 'charge-request']);
+
     const replSteps = replRoot.children?.find((c) => c.id === 'repl/steps');
     expectLib.expect(replSteps?.label).toBe('REPL Steps (1)');
+
+    expectLib.expect(datastoreGroupLabel(['clock', 'dynamodb'])).toBe('DynamoDB');
+    expectLib.expect(datastoreGroupLabel(['datomic', 'dynamodb'])).toBe('Datomic / DynamoDB');
+    expectLib.expect(datastoreGroupLabel(['clock', 'http'])).toBe('Datastore');
 
     const tlRoot = roots[1];
     expectLib.expect(tlRoot.label).toBe('set-custom-available-threshold-happy-path-test');

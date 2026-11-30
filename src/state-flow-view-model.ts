@@ -1,3 +1,5 @@
+export type BindingComponent = 'datastore' | 'kafka' | 'http' | 'config' | 'fixture';
+
 export interface UiValueNode {
   kind: 'map' | 'set' | 'vector' | 'seq' | 'scalar';
   key?: string;
@@ -5,6 +7,8 @@ export interface UiValueNode {
   preview: string;
   edn: string;
   generated?: boolean;
+  component?: BindingComponent | string;
+  source?: string;
   truncated?: number | null;
   children?: UiValueNode[];
 }
@@ -101,6 +105,10 @@ export type StateFlowNodeIcon =
   | 'match-fail'
   | 'clock'
   | 'datomic'
+  | 'kafka'
+  | 'http'
+  | 'config'
+  | 'fixture'
   | 'event'
   | 'event-warn'
   | 'system'
@@ -197,6 +205,181 @@ export function parseStateFlowSnapshotEvalResult(
   } catch {
     return null;
   }
+}
+
+export function datastoreGroupLabel(systemKeys: string[] = []): string {
+  const lower = systemKeys.map((k) => k.toLowerCase());
+  const stores: string[] = [];
+  if (lower.some((k) => k.includes('datomic'))) {
+    stores.push('Datomic');
+  }
+  if (lower.some((k) => k.includes('dynamo'))) {
+    stores.push('DynamoDB');
+  }
+  if (
+    lower.some((k) => k.includes('postgres') || k === 'sql' || k === 'jdbc' || k.includes('hikari'))
+  ) {
+    stores.push('SQL');
+  }
+  if (lower.some((k) => k.includes('redis'))) {
+    stores.push('Redis');
+  }
+  if (lower.some((k) => k.includes('mongo'))) {
+    stores.push('MongoDB');
+  }
+  if (lower.some((k) => k.includes('cassandra'))) {
+    stores.push('Cassandra');
+  }
+  if (stores.length > 0) {
+    return stores.join(' / ');
+  }
+  return 'Datastore';
+}
+
+export function inferFallbackComponent(node: UiValueNode): BindingComponent {
+  if (
+    node.component === 'datastore' ||
+    node.component === 'kafka' ||
+    node.component === 'http' ||
+    node.component === 'config' ||
+    node.component === 'fixture'
+  ) {
+    return node.component;
+  }
+  const key = (node.key ?? '').toLowerCase();
+  const preview = node.preview ?? '';
+  if (/:produced-messages|:consumed-messages|:deadletters|:topic\b/.test(preview)) {
+    return 'kafka';
+  }
+  if (
+    /:status\s+[1-5]\d\d/.test(preview) &&
+    (/:body\b/.test(preview) || /:headers\b/.test(preview))
+  ) {
+    return 'http';
+  }
+  if (/(?:^|-)(?:persisted|stored|saved|datomic|dynamo|dynamodb|db|entity)(?:-|$)/.test(key)) {
+    return 'datastore';
+  }
+  if (/(?:^|-)(?:kafka|delta|messages?|msgs?|events?|deadletters?)(?:-|$)/.test(key)) {
+    return 'kafka';
+  }
+  if (/(?:^|-)(?:http|servlet)(?:-|$)/.test(key)) {
+    return 'http';
+  }
+  if (/(?:^|-)(?:config|clock|flag|xp)(?:-|$)/.test(key)) {
+    return 'config';
+  }
+  return 'fixture';
+}
+
+function buildGroupedBindingNodes(
+  bindings: UiValueNode,
+  idPrefix: string,
+  systemKeys: string[] = []
+): StateFlowNodeSpec[] {
+  const children = bindings.children ?? [];
+  if (children.length === 0) {
+    return [];
+  }
+
+  const buckets: Record<BindingComponent, UiValueNode[]> = {
+    datastore: [],
+    kafka: [],
+    http: [],
+    config: [],
+    fixture: [],
+  };
+  for (const child of children) {
+    buckets[inferFallbackComponent(child)].push(child);
+  }
+
+  const hasSideEffects =
+    buckets.datastore.length > 0 ||
+    buckets.kafka.length > 0 ||
+    buckets.http.length > 0 ||
+    buckets.config.length > 0;
+
+  const lowerSys = systemKeys.map((k) => k.toLowerCase());
+  const hasKafkaSys = lowerSys.some(
+    (k) => k.includes('kafka') || k.includes('producer') || k.includes('consumer')
+  );
+  const hasHttpSys = lowerSys.some((k) => k === 'servlet' || k === 'http' || k === 'webapp');
+
+  const specs: {
+    key: BindingComponent;
+    label: string;
+    icon: StateFlowNodeIcon;
+    defaultExpanded: boolean;
+  }[] = [
+    {
+      key: 'datastore',
+      label: datastoreGroupLabel(systemKeys),
+      icon: 'datomic',
+      defaultExpanded: true,
+    },
+    {
+      key: 'kafka',
+      label: hasKafkaSys ? 'Kafka / Messages' : 'Messages',
+      icon: 'kafka',
+      defaultExpanded: true,
+    },
+    {
+      key: 'http',
+      label: hasHttpSys ? 'HTTP / Servlet' : 'HTTP',
+      icon: 'http',
+      defaultExpanded: true,
+    },
+    {
+      key: 'config',
+      label: 'Config & Clock',
+      icon: 'config',
+      defaultExpanded: true,
+    },
+    {
+      key: 'fixture',
+      label: 'Fixtures & Locals',
+      icon: 'fixture',
+      defaultExpanded: !hasSideEffects || buckets.fixture.length <= 4,
+    },
+  ];
+
+  const groups: StateFlowNodeSpec[] = [];
+  for (const spec of specs) {
+    const items = buckets[spec.key];
+    if (items.length === 0) {
+      continue;
+    }
+    const groupId = `${idPrefix}/${spec.key}`;
+    const namesPreview = items
+      .slice(0, 5)
+      .map((it) => it.key ?? '')
+      .filter(Boolean)
+      .join(', ');
+    const synthParent: UiValueNode = {
+      kind: 'map',
+      count: items.length,
+      preview: namesPreview,
+      edn: items.map((it) => `${it.key} ${it.edn || it.preview}`).join('\n'),
+      children: items,
+    };
+    const itemNodes = buildValueNodes(synthParent, groupId).map((n, idx) => {
+      const src = items[idx]?.source;
+      if (src && n.tooltipHeader) {
+        n.tooltipHeader = `${n.tooltipHeader}  (${src})`;
+      }
+      return n;
+    });
+    groups.push({
+      id: groupId,
+      label: `${spec.label} (${items.length})`,
+      description: namesPreview + (items.length > 5 ? ', …' : ''),
+      icon: spec.icon,
+      collapsible: spec.defaultExpanded ? 'expanded' : 'collapsed',
+      contextValue: 'stateFlow.section',
+      children: itemNodes,
+    });
+  }
+  return groups;
 }
 
 function buildValueNodes(node: UiValueNode, idPrefix: string): StateFlowNodeSpec[] {
@@ -526,18 +709,7 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
       });
     }
     if (rs.bindings && rs.bindings.children && rs.bindings.children.length > 0) {
-      replChildren.push({
-        id: 'repl/bindings',
-        label: `Bound Vars (${rs.bindings.count ?? rs.bindings.children.length})`,
-        description: rs.bindings.preview,
-        tooltipHeader: 'Accumulated Vars from (nu/run-flows!)',
-        tooltipEdn: rs.bindings.edn,
-        icon: 'field',
-        collapsible: 'expanded',
-        contextValue: 'stateFlow.value',
-        edn: rs.bindings.edn,
-        children: buildValueNodes(rs.bindings, 'repl/bindings'),
-      });
+      replChildren.push(...buildGroupedBindingNodes(rs.bindings, 'repl/bindings', rs.systemKeys));
     }
     const worldNodes = buildWorldNodes(rs, 'repl/state');
     if (worldNodes.length > 0) {
@@ -600,20 +772,11 @@ export function buildStateFlowTree(snapshot: StateFlowSnapshot | null): StateFlo
 
     const runChildren: StateFlowNodeSpec[] = [];
 
-    // 1. Bound Vars (all locals bound via [:let ...] and [x (flow ...)] during the defflow!)
+    // 1. Bound Vars grouped by component (Datomic/DynamoDB, Kafka, HTTP, Config, Fixtures)
     if (tl.bindings && tl.bindings.children && tl.bindings.children.length > 0) {
-      runChildren.push({
-        id: 'timeline/bindings',
-        label: `Bound Vars (${tl.bindings.count ?? tl.bindings.children.length})`,
-        description: tl.bindings.preview,
-        tooltipHeader: `Bound Vars in ${tl.flow}`,
-        tooltipEdn: tl.bindings.edn,
-        icon: 'field',
-        collapsible: 'expanded',
-        contextValue: 'stateFlow.value',
-        edn: tl.bindings.edn,
-        children: buildValueNodes(tl.bindings, 'timeline/bindings'),
-      });
+      runChildren.push(
+        ...buildGroupedBindingNodes(tl.bindings, 'timeline/bindings', tl.finalState?.systemKeys)
+      );
     }
 
     // 2. Accumulated World State (like Python Debugger "Variables")
