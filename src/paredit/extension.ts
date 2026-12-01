@@ -11,6 +11,7 @@ import * as textNotation from '../extension-test/unit/common/text-notation';
 import * as calvaState from '../state';
 import * as pareditConfig from '../cursor-doc/paredit-config';
 import * as replInput from '../repl-input';
+import * as visualGuide from './visual-guide';
 
 type EditableDocument = model.EditableDocument;
 type PareditConfig = pareditConfig.PareditConfig;
@@ -610,6 +611,7 @@ setKeyMapConf();
 
 export function activate(context: ExtensionContext) {
   const statusBar = new statusbar.StatusBar(getKeyMapConf());
+  visualGuide.registerPareditVisualGuide(context);
 
   context.subscriptions.push(
     statusBar,

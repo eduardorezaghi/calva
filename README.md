@@ -253,6 +253,15 @@ For an up-to-date, and full, list of events, see: https://github.com/BetterThanT
 
 To opt out of this, disable `calva.telemetryEnabled` in settings. For Calva telemetry to be logged, aLso the VS Code setting `telemetry.telemetryLevel` need to be set to `"all"`. 
 
+## Paredit Visual Guide & Key-Press Trainer (`calva.paredit.openVisualGuide`)
+
+Open the interactive Paredit Visual Guide via **`Calva Paredit: Open Visual Guide & Key Press Trainer (GIFs)`** (`ctrl+alt+p g` or the `$(book) Paredit` status bar button next to `[λ]`). It bundles all 59 official Calva Paredit GIFs with OS-aware animated keycaps (`macOS ⌘/⌥/⌃`, `Windows/Linux Ctrl/Alt`, and `Emacs/CIDER C-/M-`), live detection of your custom `keybindings.json` overrides, and a one-click Clojure sandbox.
+
+### Security Note (Webview & Local Keybindings)
+
+- **CSP & Asset Isolation**: The Paredit Visual Guide webview enforces a per-render cryptographic nonce (`script-src 'nonce-...'`), disables default sources (`default-src 'none'`), and scopes `localResourceRoots` strictly to `assets/paredit`.
+- **Input & Command Validation**: All webview messages are validated against a fixed `ALLOWED_COMMANDS` allowlist of Paredit command IDs (`paredit.*`, `calva.toggleLineComment`), and all rendered strings/snippets are HTML-escaped. Local `keybindings.json` discovery is read-only and never logs or transmits user configuration externally.
+
 ## Happy Coding
 
 We hope you will find good use for Calva. Please let us know what you think. PRs welcome, file an issue or chat us up in the [#calva](https://clojurians.slack.com/messages/calva/) channel in the Clojurians Slack.

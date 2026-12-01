@@ -8,6 +8,7 @@ export class StatusBar {
   private _keyMap: string;
 
   private _toggleBarItem: vscode.StatusBarItem;
+  private _guideBarItem: vscode.StatusBarItem;
 
   constructor(keymap: string) {
     this._toggleBarItem = vscode.window.createStatusBarItem(
@@ -19,6 +20,18 @@ export class StatusBar {
     this._toggleBarItem.tooltip = '';
     this._toggleBarItem.command = 'paredit.togglemode';
     this._toggleBarItem.name = 'Calva: Paredit Strict Mode';
+
+    this._guideBarItem = vscode.window.createStatusBarItem(
+      'paredit.visualGuide',
+      vscode.StatusBarAlignment.Right,
+      null
+    );
+    this._guideBarItem.text = '$(book) Paredit';
+    this._guideBarItem.tooltip =
+      'Open Calva Paredit Visual Guide & Key-Press Trainer (59 animated GIFs + Sandbox)';
+    this._guideBarItem.command = 'calva.paredit.openVisualGuide';
+    this._guideBarItem.name = 'Calva: Paredit Visual Guide';
+
     this._visible = false;
     this.keyMap = keymap;
 
@@ -66,12 +79,15 @@ export class StatusBar {
   set visible(value: boolean) {
     if (value) {
       this._toggleBarItem.show();
+      this._guideBarItem.show();
     } else {
       this._toggleBarItem.hide();
+      this._guideBarItem.hide();
     }
   }
 
   dispose() {
     this._toggleBarItem.dispose();
+    this._guideBarItem.dispose();
   }
 }

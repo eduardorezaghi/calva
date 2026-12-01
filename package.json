@@ -2323,6 +2323,12 @@
       },
       {
         "category": "Calva Paredit",
+        "command": "calva.paredit.openVisualGuide",
+        "title": "Open Visual Guide & Key Press Trainer (GIFs)",
+        "icon": "$(book)"
+      },
+      {
+        "category": "Calva Paredit",
         "command": "paredit.togglemode",
         "title": "Toggle Paredit Mode",
         "when": "editorLangId == clojure && paredit:keyMap =~ /original|strict/",
@@ -3230,6 +3236,10 @@
         "command": "calva.runTestUnderCursor",
         "key": "ctrl+alt+c ctrl+alt+t",
         "when": "editorLangId == clojure && calva:connected && calva:keybindingsEnabled"
+      },
+      {
+        "command": "calva.paredit.openVisualGuide",
+        "key": "ctrl+alt+p g"
       },
       {
         "command": "paredit.togglemode",
@@ -4623,6 +4633,12 @@
         {
           "id": "calva.flare",
           "name": "Flare",
+          "type": "webview",
+          "icon": "assets/images/calva-symbol-white.svg"
+        },
+        {
+          "id": "calva.pareditGuideView",
+          "name": "Paredit Visual Guide (GIFs)",
           "type": "webview",
           "icon": "assets/images/calva-symbol-white.svg"
         }
