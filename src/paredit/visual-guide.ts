@@ -13,6 +13,8 @@ import {
   parseUserKeybindingsJson,
 } from './visual-guide-model';
 
+export type GuideViewMode = 'deck' | 'grid';
+
 const ALLOWED_COMMANDS = new Set<string>(
   PAREDIT_GUIDE_ENTRIES.map((e) => e.command).concat(['paredit.togglemode'])
 );
@@ -127,9 +129,11 @@ async function openOrUpdateSandbox(
 
 function buildPayload(
   webview: vscode.Webview,
-  extensionUri: vscode.Uri
+  extensionUri: vscode.Uri,
+  initialViewMode: GuideViewMode
 ): {
   defaultOs: OsProfile;
+  initialViewMode: GuideViewMode;
   categories: typeof PAREDIT_CATEGORIES;
   entries: Array<PareditGuideEntry & { gifUri: string; secondaryGifUri?: string }>;
   userBindings: Record<string, string[]>;
@@ -162,6 +166,7 @@ function buildPayload(
 
   return {
     defaultOs,
+    initialViewMode,
     categories: PAREDIT_CATEGORIES,
     entries,
     userBindings,
@@ -216,9 +221,16 @@ function handleWebviewMessage(msg: any): void {
   }
 }
 
-function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+function buildWebviewHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  initialViewMode: GuideViewMode = 'deck'
+): string {
   const nonce = crypto.randomBytes(16).toString('base64');
-  const initialData = JSON.stringify(buildPayload(webview, extensionUri)).replace(/</g, '\\u003c');
+  const initialData = JSON.stringify(buildPayload(webview, extensionUri, initialViewMode)).replace(
+    /</g,
+    '\\u003c'
+  );
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -231,7 +243,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
   :root {
     --bg: var(--vscode-editor-background, #1a1622);
     --fg: var(--vscode-editor-foreground, #e8dff0);
-    --muted: var(--vscode-descriptionForeground, #9d8par);
+    --muted: var(--vscode-descriptionForeground, #a59bb5);
     --card-bg: var(--vscode-sideBar-background, #221d2b);
     --card-border: var(--vscode-panel-border, #3a3147);
     --accent: #ff8fc4;
@@ -245,7 +257,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     --keycap-active-bg: #ff8fc4;
     --keycap-active-fg: #191320;
     --code-bg: #14101c;
-    --font-mono: var(--vscode-editor-font-family, 'MesloLGS Nerd Font Mono', 'JetBrains Mono', Menlo, Consolas, monospace);
+    --font-mono: var(--vscode-editor-font-family, 'MesloLGLNerdFontMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace);
   }
   * { box-sizing: border-box; }
   body {
@@ -263,7 +275,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     z-index: 50;
     background: var(--bg);
     border-bottom: 1px solid var(--card-border);
-    padding: 12px 16px 10px;
+    padding: 11px 16px 10px;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   }
   .title-row {
@@ -272,7 +284,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    margin-bottom: 10px;
+    margin-bottom: 9px;
   }
   .title-main {
     display: flex;
@@ -298,7 +310,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
   }
   h1 {
     margin: 0;
-    font-size: 16px;
+    font-size: 15.5px;
     font-weight: 700;
     letter-spacing: 0.2px;
   }
@@ -306,14 +318,20 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     font-size: 11.5px;
     opacity: 0.78;
   }
-  .os-switcher {
+  .header-right-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .view-mode-switcher, .os-switcher {
     display: inline-flex;
     background: var(--card-bg);
     border: 1px solid var(--card-border);
     border-radius: 7px;
     overflow: hidden;
   }
-  .os-btn {
+  .view-mode-btn, .os-btn {
     background: transparent;
     color: var(--fg);
     border: none;
@@ -324,8 +342,13 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     border-right: 1px solid var(--card-border);
     transition: background 0.12s, color 0.12s;
   }
-  .os-btn:last-child { border-right: none; }
-  .os-btn:hover { background: rgba(255, 255, 255, 0.06); }
+  .view-mode-btn:last-child, .os-btn:last-child { border-right: none; }
+  .view-mode-btn:hover, .os-btn:hover { background: rgba(255, 255, 255, 0.06); }
+  .view-mode-btn.active {
+    background: var(--accent-mint);
+    color: #102016;
+    font-weight: 700;
+  }
   .os-btn.active {
     background: var(--accent);
     color: #191320;
@@ -400,6 +423,243 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     padding: 1px 6px;
     border-radius: 99px;
   }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     SECONDARY VIEW: 1-BY-1 CARD DECK NAVIGATION LAYOUT
+     ══════════════════════════════════════════════════════════════════════════ */
+  .deck-container {
+    max-width: 1060px;
+    margin: 0 auto;
+    padding: 16px 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .deck-nav-bar {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .deck-nav-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .deck-nav-btn {
+    background: var(--code-bg);
+    color: var(--fg);
+    border: 1px solid var(--card-border);
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.12s, background 0.12s, transform 0.08s;
+  }
+  .deck-nav-btn:hover {
+    border-color: var(--accent);
+    background: rgba(255, 143, 196, 0.12);
+  }
+  .deck-nav-btn:active {
+    transform: translateY(1px);
+  }
+  .deck-center-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .deck-counter-pill {
+    background: rgba(150, 204, 255, 0.15);
+    color: var(--accent-cyan);
+    border: 1px solid rgba(150, 204, 255, 0.4);
+    border-radius: 99px;
+    padding: 3px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .deck-jump-select {
+    background: var(--code-bg);
+    color: var(--fg);
+    border: 1px solid var(--card-border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    max-width: 280px;
+    outline: none;
+    cursor: pointer;
+  }
+  .deck-jump-select:focus {
+    border-color: var(--accent);
+  }
+  .deck-progress-track {
+    width: 100%;
+    height: 5px;
+    background: rgba(255, 255, 255, 0.07);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .deck-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent) 0%, var(--accent-mint) 100%);
+    transition: width 0.2s ease;
+  }
+  .deck-dots-strip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .deck-dot {
+    min-width: 24px;
+    height: 22px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--card-border);
+    background: var(--code-bg);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.72;
+    transition: all 0.12s;
+  }
+  .deck-dot:hover {
+    opacity: 1;
+    border-color: var(--accent);
+  }
+  .deck-dot.active {
+    opacity: 1;
+    background: var(--accent);
+    color: #191320;
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+  .deck-dot.essential-dot {
+    border-bottom: 2px solid var(--accent-mint);
+  }
+  .deck-spotlight-card {
+    background: var(--card-bg);
+    border: 1.5px solid var(--card-border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+  .deck-spotlight-card.essential-card {
+    border-left: 4px solid var(--accent-mint);
+  }
+  .deck-card-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    padding-bottom: 12px;
+  }
+  .deck-card-title {
+    font-size: 19px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+  }
+  .deck-cat-tag {
+    background: rgba(150, 204, 255, 0.14);
+    color: var(--accent-cyan);
+    border: 1px solid rgba(150, 204, 255, 0.35);
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-weight: 700;
+  }
+  .deck-card-summary {
+    font-size: 13.5px;
+    line-height: 1.5;
+    margin: 4px 0 0;
+    opacity: 0.94;
+  }
+  .deck-split-body {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+  @media (max-width: 760px) {
+    .deck-split-body {
+      grid-template-columns: 1fr;
+    }
+  }
+  .deck-left-col, .deck-right-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .deck-gif-wrap {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--card-border);
+    background: #1e1e1e;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    justify-content: center;
+  }
+  .deck-gif-wrap img {
+    width: 100%;
+    height: auto;
+    display: block;
+    max-height: 310px;
+    object-fit: contain;
+    background: #1e1e1e;
+    cursor: zoom-in;
+  }
+  .deck-kbd-hint-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 8px 12px;
+    background: var(--code-bg);
+    border: 1px dashed var(--card-border);
+    border-radius: 8px;
+    font-size: 11.5px;
+    opacity: 0.85;
+  }
+  .deck-kbd-hint-bar code {
+    font-family: var(--font-mono);
+    color: var(--accent-gold);
+    background: rgba(251, 232, 140, 0.12);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     GRID CATALOG VIEW
+     ══════════════════════════════════════════════════════════════════════════ */
   .cards-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
@@ -469,10 +729,10 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     background: var(--code-bg);
     border: 1px solid var(--card-border);
     border-radius: 8px;
-    padding: 9px 12px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
   }
   .key-row {
     display: flex;
@@ -624,10 +884,10 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     font-size: 13px;
     line-height: 1.5;
     white-space: pre-wrap;
-    padding: 6px 8px;
+    padding: 8px 10px;
     background: rgba(0, 0, 0, 0.25);
     border-radius: 5px;
-    min-height: 36px;
+    min-height: 44px;
   }
   .cursor-bar {
     display: inline-block;
@@ -649,13 +909,13 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     padding: 0 2px;
     color: #fff;
   }
-  /* ── Official Animated GIF Container ── */
+  /* ── Clean Animated GIF Container ── */
   .gif-wrap {
     position: relative;
     border-radius: 8px;
     overflow: hidden;
     border: 1px solid var(--card-border);
-    background: #0d0a12;
+    background: #1e1e1e;
     display: flex;
     flex-direction: column;
   }
@@ -665,7 +925,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     display: block;
     max-height: 240px;
     object-fit: contain;
-    background: #14111b;
+    background: #1e1e1e;
     cursor: zoom-in;
   }
   .gif-caption {
@@ -684,10 +944,11 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     gap: 8px;
     margin-top: auto;
     padding-top: 2px;
+    flex-wrap: wrap;
   }
   .btn-action {
     flex: 1;
-    padding: 6px 10px;
+    padding: 7px 11px;
     border-radius: 6px;
     font-size: 12px;
     font-weight: 600;
@@ -744,26 +1005,34 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
         <span class="lambda-pill" id="strictModePill" title="Click to toggle Paredit Strict [λ] / Original (λ) mode">[λ] Strict</span>
         <div>
           <h1>Calva / CIDER Paredit Visual Guide &amp; Key-Press Trainer</h1>
-          <div class="subtitle">59 animated GIFs + OS-aware keycap animations + interactive Clojure sandbox (calva.io/paredit · paredit-cheatsheet · paredit.el v26)</div>
+          <div class="subtitle">46 clean animated GIFs + 1-by-1 Shortcut Card Deck + interactive Clojure sandbox</div>
         </div>
       </div>
-      <div class="os-switcher" role="group" aria-label="Operating System Keymap Profile">
-        <button class="os-btn" data-os="mac">🍎 macOS (⌘ ⌥ ⌃)</button>
-        <button class="os-btn" data-os="win">🪟 Windows (Ctrl/Alt)</button>
-        <button class="os-btn" data-os="linux">🐧 Linux (Ctrl/Alt)</button>
-        <button class="os-btn" data-os="emacs">⚡ Emacs / CIDER (paredit.el)</button>
+
+      <div class="header-right-group">
+        <div class="view-mode-switcher" role="group" aria-label="View Layout Mode">
+          <button class="view-mode-btn" data-view-mode="deck" title="Present one shortcut at a time with card navigation (← / →)">🃏 Card Deck (1-by-1)</button>
+          <button class="view-mode-btn" data-view-mode="grid" title="Browse all shortcuts in a multi-card grid">⊞ Grid Catalog</button>
+        </div>
+
+        <div class="os-switcher" role="group" aria-label="Operating System Keymap Profile">
+          <button class="os-btn" data-os="mac">🍎 macOS (⌘ ⌥ ⌃)</button>
+          <button class="os-btn" data-os="win">🪟 Windows</button>
+          <button class="os-btn" data-os="linux">🐧 Linux</button>
+          <button class="os-btn" data-os="emacs">⚡ Emacs / CIDER</button>
+        </div>
       </div>
     </div>
 
     <div class="controls-row">
-      <input type="search" id="searchInput" class="search-input" placeholder="Search Paredit command, shortcut (e.g. slurp, barf, splice, raise, ctrl+w, alt+up, M-r)..." />
+      <input type="search" id="searchInput" class="search-input" placeholder="Search Paredit command or shortcut (e.g. slurp, barf, splice, raise, ctrl+w, alt+up, M-r)..." />
       <button class="anim-toggle-btn" id="toggleAnimBtn">⏸ Pause Key Animation</button>
     </div>
 
     <div class="cat-bar" id="catBar"></div>
   </div>
 
-  <div class="cards-grid" id="cardsGrid"></div>
+  <div id="mainContentArea"></div>
 
   <div class="lightbox" id="lightbox">
     <img id="lightboxImg" src="" alt="Zoomed Paredit GIF" />
@@ -774,8 +1043,10 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
   const DATA = ${initialData};
 
   let currentOs = DATA.defaultOs || 'mac';
+  let viewMode = DATA.initialViewMode || 'deck';
   let currentCat = 'all';
   let searchQuery = '';
+  let deckIndex = 0;
   let animPlaying = true;
   let tickCount = 0;
 
@@ -853,9 +1124,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
 
   function formatStepCodeHtml(rawCode) {
     let escaped = escHtml(rawCode);
-    // Selection range «...»
-    escaped = escaped.replace(/«([\s\S]*?)»/g, '<span class="sel-span">$1</span><span class="cursor-bar"></span>');
-    // Cursor bar |
+    escaped = escaped.replace(/«([\\s\\S]*?)»/g, '<span class="sel-span">$1</span><span class="cursor-bar"></span>');
     escaped = escaped.replace(/\\|/g, '<span class="cursor-bar"></span>');
     return escaped;
   }
@@ -882,6 +1151,11 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     });
   }
 
+  function getCategoryLabel(catId) {
+    const found = DATA.categories.find((c) => c.id === catId);
+    return found ? found.label : catId;
+  }
+
   function renderCategoryBar() {
     const bar = document.getElementById('catBar');
     bar.innerHTML = DATA.categories.map((cat) => {
@@ -904,42 +1178,170 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     return 'Emacs / CIDER';
   }
 
-  function renderCards() {
-    const grid = document.getElementById('cardsGrid');
-    const list = getFilteredEntries();
+  function buildKeybindingBoxHtml(entry) {
+    const customKeys = DATA.userBindings[entry.command] || [];
+    const osChord = entry.shortcuts[currentOs] || entry.shortcuts.mac;
+
+    const customRowHtml = customKeys.length > 0
+      ? '<div class="key-row">' +
+          '<div class="key-row-left">' +
+            '<span class="key-source-tag tag-custom">★ Your VSCodium Key</span>' +
+            renderChordSequenceHtml(customKeys[0], currentOs === 'emacs' ? 'mac' : currentOs, 'anim-cap') +
+          '</div>' +
+          '<span class="cmd-meta">Calva default: ' + escHtml(osChord) + '</span>' +
+        '</div>'
+      : '<div class="key-row">' +
+          '<div class="key-row-left">' +
+            '<span class="key-source-tag ' + (currentOs === 'emacs' ? 'tag-emacs' : 'tag-os') + '">' +
+              escHtml(getOsBadgeLabel(currentOs)) +
+            '</span>' +
+            renderChordSequenceHtml(osChord, currentOs, 'anim-cap') +
+          '</div>' +
+        '</div>';
+
+    return '<div class="keybinding-box">' +
+      customRowHtml +
+      '<div class="alt-shortcuts-line">' +
+        '<span>Emacs / CIDER: <code>' + escHtml(entry.shortcuts.emacs) + '</code></span>' +
+        '<button class="rebind-link" data-rebind="' + escHtml(entry.command) + '">Customize Shortcut ⚙</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function buildStepAnimatorHtml(entry) {
+    const stepsTabsHtml = entry.steps.map((st, idx) => {
+      const cls = idx === 0 ? 'active-before' : '';
+      return '<button class="step-tab ' + cls + '" data-entry="' + escHtml(entry.id) + '" data-step="' + idx + '">' +
+        escHtml(st.label) + '</button>';
+    }).join('');
+
+    return '<div class="step-animator" data-step-count="' + entry.steps.length + '" data-current-step="0">' +
+      '<div class="step-header">' +
+        '<div class="step-tabs">' + stepsTabsHtml + '</div>' +
+        '<span class="cmd-meta">│ = cursor</span>' +
+      '</div>' +
+      '<div class="step-code" id="step-code-' + escHtml(entry.id) + '">' +
+        formatStepCodeHtml(entry.steps[0].code) +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderDeckView(list) {
+    const area = document.getElementById('mainContentArea');
     if (!list.length) {
-      grid.innerHTML = '<div style="grid-column:1/-1;padding:32px;text-align:center;opacity:0.75;">No Paredit commands match your filter.</div>';
+      area.innerHTML = '<div style="padding:36px;text-align:center;opacity:0.75;">No Paredit commands match your filter.</div>';
       return;
     }
 
-    grid.innerHTML = list.map((entry) => {
-      const customKeys = DATA.userBindings[entry.command] || [];
-      const osChord = entry.shortcuts[currentOs] || entry.shortcuts.mac;
-      const primaryChord = customKeys.length > 0 && currentOs !== 'emacs' ? customKeys[0] : osChord;
+    if (deckIndex >= list.length) deckIndex = 0;
+    if (deckIndex < 0) deckIndex = list.length - 1;
 
-      const customRowHtml = customKeys.length > 0
-        ? '<div class="key-row">' +
-            '<div class="key-row-left">' +
-              '<span class="key-source-tag tag-custom">★ Your VSCodium Key</span>' +
-              renderChordSequenceHtml(customKeys[0], currentOs === 'emacs' ? 'mac' : currentOs, 'anim-cap') +
+    const entry = list[deckIndex];
+    const progressPct = Math.round(((deckIndex + 1) / list.length) * 100);
+
+    const optionsHtml = list.map((item, idx) => {
+      const sel = idx === deckIndex ? 'selected' : '';
+      const star = item.essential ? '★ ' : '';
+      return '<option value="' + idx + '" ' + sel + '>' +
+        (idx + 1) + '. ' + star + escHtml(item.title) +
+        '</option>';
+    }).join('');
+
+    const dotsHtml = list.map((item, idx) => {
+      const cls = [
+        'deck-dot',
+        idx === deckIndex ? 'active' : '',
+        item.essential ? 'essential-dot' : ''
+      ].filter(Boolean).join(' ');
+      return '<button class="' + cls + '" data-deck-jump="' + idx + '" title="' + escHtml((idx + 1) + '. ' + item.title) + '">' +
+        (idx + 1) +
+      '</button>';
+    }).join('');
+
+    area.innerHTML =
+      '<div class="deck-container">' +
+        '<div class="deck-nav-bar">' +
+          '<div class="deck-nav-top">' +
+            '<button class="deck-nav-btn" id="deckPrevBtn" title="Previous Shortcut (← or K)">← Previous</button>' +
+            '<div class="deck-center-info">' +
+              '<span class="deck-counter-pill">Shortcut ' + (deckIndex + 1) + ' of ' + list.length + '</span>' +
+              '<select class="deck-jump-select" id="deckJumpSelect" aria-label="Jump to shortcut">' +
+                optionsHtml +
+              '</select>' +
+              '<button class="deck-nav-btn" id="deckRandomBtn" title="Jump to a random shortcut (R)">🎲 Random</button>' +
             '</div>' +
-            '<span class="cmd-meta">Calva default: ' + escHtml(osChord) + '</span>' +
-          '</div>'
-        : '<div class="key-row">' +
-            '<div class="key-row-left">' +
-              '<span class="key-source-tag ' + (currentOs === 'emacs' ? 'tag-emacs' : 'tag-os') + '">' +
-                escHtml(getOsBadgeLabel(currentOs)) +
-              '</span>' +
-              renderChordSequenceHtml(osChord, currentOs, 'anim-cap') +
+            '<button class="deck-nav-btn" id="deckNextBtn" title="Next Shortcut (→ or J)">Next →</button>' +
+          '</div>' +
+          '<div class="deck-progress-track">' +
+            '<div class="deck-progress-fill" style="width:' + progressPct + '%"></div>' +
+          '</div>' +
+          '<div class="deck-dots-strip">' + dotsHtml + '</div>' +
+        '</div>' +
+
+        '<article class="deck-spotlight-card ' + (entry.essential ? 'essential-card' : '') + '" data-entry-card="' + escHtml(entry.id) + '">' +
+          '<div class="deck-card-header">' +
+            '<div>' +
+              '<div class="deck-card-title">' +
+                '<span>' + (deckIndex + 1) + '. ' + escHtml(entry.title) + '</span>' +
+                (entry.essential ? '<span class="badge-essential">★ Essential</span>' : '') +
+                '<span class="deck-cat-tag">' + escHtml(getCategoryLabel(entry.category)) + '</span>' +
+              '</div>' +
+              '<div class="cmd-meta" style="margin-top:3px;">' +
+                escHtml(entry.command) + '  ·  ' + escHtml(entry.shortcuts.emacsFn) +
+              '</div>' +
+              '<p class="deck-card-summary">' + escHtml(entry.summary) + '</p>' +
             '</div>' +
-          '</div>';
+          '</div>' +
 
-      const stepsTabsHtml = entry.steps.map((st, idx) => {
-        const cls = idx === 0 ? 'active-before' : '';
-        return '<button class="step-tab ' + cls + '" data-entry="' + escHtml(entry.id) + '" data-step="' + idx + '">' +
-          escHtml(st.label) + '</button>';
-      }).join('');
+          '<div class="deck-split-body">' +
+            '<div class="deck-left-col">' +
+              '<div class="deck-gif-wrap">' +
+                '<img src="' + escHtml(entry.gifUri) + '" alt="' + escHtml(entry.title) + ' clean animated GIF" data-zoom-src="' + escHtml(entry.gifUri) + '" />' +
+                '<div class="gif-caption">' +
+                  '<span>🎬 Clean Animated Demo (' + escHtml(entry.gif) + ')</span>' +
+                  '<span>Click GIF to zoom</span>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
 
+            '<div class="deck-right-col">' +
+              buildKeybindingBoxHtml(entry) +
+              buildStepAnimatorHtml(entry) +
+              '<div class="card-actions">' +
+                '<button class="btn-action primary" data-practice="' + escHtml(entry.id) + '">▶ Practice in Sandbox (Enter)</button>' +
+                '<button class="btn-action secondary" data-exec="' + escHtml(entry.id) + '">⚡ Run Command Now</button>' +
+                '<button class="btn-action secondary" data-replay-step="' + escHtml(entry.id) + '">🔁 Step (Space)</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</article>' +
+
+        '<div class="deck-kbd-hint-bar">' +
+          '<span><code>←</code> / <code>→</code> Prev / Next Card</span>' +
+          '<span><code>Space</code> Step Before/After</span>' +
+          '<span><code>Enter</code> Open in Clojure Sandbox</span>' +
+          '<span><code>R</code> Random Card</span>' +
+          '<span><code>V</code> Switch Deck / Grid</span>' +
+        '</div>' +
+      '</div>';
+
+    const selectEl = document.getElementById('deckJumpSelect');
+    if (selectEl) {
+      selectEl.addEventListener('change', (ev) => {
+        deckIndex = Number(ev.target.value || '0');
+        renderMainArea();
+      });
+    }
+  }
+
+  function renderGridView(list) {
+    const area = document.getElementById('mainContentArea');
+    if (!list.length) {
+      area.innerHTML = '<div style="padding:36px;text-align:center;opacity:0.75;">No Paredit commands match your filter.</div>';
+      return;
+    }
+
+    area.innerHTML = '<div class="cards-grid">' + list.map((entry, idx) => {
       return '<article class="card ' + (entry.essential ? 'essential-card' : '') + '" data-entry-card="' + escHtml(entry.id) + '">' +
         '<div class="card-head">' +
           '<div class="card-title-wrap">' +
@@ -949,32 +1351,18 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
             '</div>' +
             '<div class="cmd-meta">' + escHtml(entry.command) + '  ·  ' + escHtml(entry.shortcuts.emacsFn) + '</div>' +
           '</div>' +
+          '<button class="step-tab" data-open-in-deck="' + idx + '" title="Focus this shortcut in 1-by-1 Card Deck view">🃏 Focus Card</button>' +
         '</div>' +
 
         '<p class="card-summary">' + escHtml(entry.summary) + '</p>' +
 
-        '<div class="keybinding-box">' +
-          customRowHtml +
-          '<div class="alt-shortcuts-line">' +
-            '<span>Emacs / CIDER: <code>' + escHtml(entry.shortcuts.emacs) + '</code></span>' +
-            '<button class="rebind-link" data-rebind="' + escHtml(entry.command) + '">Customize Shortcut ⚙</button>' +
-          '</div>' +
-        '</div>' +
-
-        '<div class="step-animator" data-step-count="' + entry.steps.length + '" data-current-step="0">' +
-          '<div class="step-header">' +
-            '<div class="step-tabs">' + stepsTabsHtml + '</div>' +
-            '<span class="cmd-meta">│ = cursor</span>' +
-          '</div>' +
-          '<div class="step-code" id="step-code-' + escHtml(entry.id) + '">' +
-            formatStepCodeHtml(entry.steps[0].code) +
-          '</div>' +
-        '</div>' +
+        buildKeybindingBoxHtml(entry) +
+        buildStepAnimatorHtml(entry) +
 
         '<div class="gif-wrap">' +
           '<img src="' + escHtml(entry.gifUri) + '" alt="' + escHtml(entry.title) + ' animated GIF" loading="lazy" data-zoom-src="' + escHtml(entry.gifUri) + '" />' +
           '<div class="gif-caption">' +
-            '<span>🎬 Animated GIF (' + escHtml(entry.gif) + ')</span>' +
+            '<span>🎬 Clean Animated GIF (' + escHtml(entry.gif) + ')</span>' +
             '<span>Click GIF to zoom</span>' +
           '</div>' +
         '</div>' +
@@ -984,7 +1372,16 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
           '<button class="btn-action secondary" data-exec="' + escHtml(entry.id) + '">⚡ Run Command Now</button>' +
         '</div>' +
       '</article>';
-    }).join('');
+    }).join('') + '</div>';
+  }
+
+  function renderMainArea() {
+    const list = getFilteredEntries();
+    if (viewMode === 'deck') {
+      renderDeckView(list);
+    } else {
+      renderGridView(list);
+    }
   }
 
   function setCardStep(entryId, stepIdx, depressKeys) {
@@ -995,7 +1392,7 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     const animator = card.querySelector('.step-animator');
     if (animator) animator.setAttribute('data-current-step', String(stepIdx));
 
-    const tabs = card.querySelectorAll('.step-tab');
+    const tabs = card.querySelectorAll('.step-tab[data-step]');
     tabs.forEach((t, i) => {
       t.classList.remove('active-before', 'active-after');
       if (i === stepIdx) {
@@ -1017,6 +1414,17 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     }
   }
 
+  function advanceEntryStep(entryId) {
+    const card = document.querySelector('[data-entry-card="' + entryId + '"]');
+    if (!card) return;
+    const animator = card.querySelector('.step-animator');
+    if (!animator) return;
+    const total = Number(animator.getAttribute('data-step-count') || '1');
+    const cur = Number(animator.getAttribute('data-current-step') || '0');
+    const next = (cur + 1) % total;
+    setCardStep(entryId, next, next > 0);
+  }
+
   // Synchronized Keypress + Before->After Animation Loop
   setInterval(() => {
     if (!animPlaying) return;
@@ -1033,30 +1441,97 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     });
   }, 1900);
 
-  function updateOsButtons() {
+  function updateHeaderButtons() {
     document.querySelectorAll('.os-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-os') === currentOs);
     });
+    document.querySelectorAll('.view-mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-view-mode') === viewMode);
+    });
   }
 
-  // Event Delegation
+  // Receive messages from extension host (e.g. switching between Deck & Grid)
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (msg && msg.type === 'setViewMode' && (msg.mode === 'deck' || msg.mode === 'grid')) {
+      viewMode = msg.mode;
+      updateHeaderButtons();
+      renderMainArea();
+    }
+  });
+
+  // Click Delegation
   document.addEventListener('click', (e) => {
     const target = e.target;
     if (!(target instanceof HTMLElement)) return;
 
+    const viewBtn = target.closest('[data-view-mode]');
+    if (viewBtn) {
+      viewMode = viewBtn.getAttribute('data-view-mode');
+      updateHeaderButtons();
+      renderMainArea();
+      return;
+    }
+
+    const openInDeckBtn = target.closest('[data-open-in-deck]');
+    if (openInDeckBtn) {
+      deckIndex = Number(openInDeckBtn.getAttribute('data-open-in-deck') || '0');
+      viewMode = 'deck';
+      updateHeaderButtons();
+      renderMainArea();
+      return;
+    }
+
+    if (target.closest('#deckPrevBtn')) {
+      const list = getFilteredEntries();
+      if (list.length) {
+        deckIndex = (deckIndex - 1 + list.length) % list.length;
+        renderMainArea();
+      }
+      return;
+    }
+
+    if (target.closest('#deckNextBtn')) {
+      const list = getFilteredEntries();
+      if (list.length) {
+        deckIndex = (deckIndex + 1) % list.length;
+        renderMainArea();
+      }
+      return;
+    }
+
+    if (target.closest('#deckRandomBtn')) {
+      const list = getFilteredEntries();
+      if (list.length > 1) {
+        let next = Math.floor(Math.random() * list.length);
+        if (next === deckIndex) next = (next + 1) % list.length;
+        deckIndex = next;
+        renderMainArea();
+      }
+      return;
+    }
+
+    const dotBtn = target.closest('[data-deck-jump]');
+    if (dotBtn) {
+      deckIndex = Number(dotBtn.getAttribute('data-deck-jump') || '0');
+      renderMainArea();
+      return;
+    }
+
     const osBtn = target.closest('[data-os]');
     if (osBtn) {
       currentOs = osBtn.getAttribute('data-os');
-      updateOsButtons();
-      renderCards();
+      updateHeaderButtons();
+      renderMainArea();
       return;
     }
 
     const catBtn = target.closest('[data-cat]');
     if (catBtn) {
       currentCat = catBtn.getAttribute('data-cat');
+      deckIndex = 0;
       renderCategoryBar();
-      renderCards();
+      renderMainArea();
       return;
     }
 
@@ -1065,6 +1540,12 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
       const entryId = stepTab.getAttribute('data-entry');
       const idx = Number(stepTab.getAttribute('data-step') || '0');
       setCardStep(entryId, idx, idx > 0);
+      return;
+    }
+
+    const replayBtn = target.closest('[data-replay-step]');
+    if (replayBtn) {
+      advanceEntryStep(replayBtn.getAttribute('data-replay-step'));
       return;
     }
 
@@ -1122,32 +1603,91 @@ function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): st
     }
   });
 
-  document.getElementById('searchInput').addEventListener('input', (e) => {
-    searchQuery = e.target.value || '';
-    renderCards();
+  // Keyboard Navigation for 1-by-1 Card Deck
+  document.addEventListener('keydown', (e) => {
+    const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+    if (activeTag === 'input' || activeTag === 'select' || activeTag === 'textarea') {
+      if (e.key === 'Escape') {
+        document.activeElement.blur();
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      document.getElementById('lightbox').classList.remove('open');
+      return;
+    }
+
+    if (e.key === 'v' || e.key === 'V') {
+      viewMode = viewMode === 'deck' ? 'grid' : 'deck';
+      updateHeaderButtons();
+      renderMainArea();
+      return;
+    }
+
+    if (viewMode !== 'deck') return;
+    const list = getFilteredEntries();
+    if (!list.length) return;
+
+    if (e.key === 'ArrowRight' || e.key === 'j' || e.key === 'l') {
+      e.preventDefault();
+      deckIndex = (deckIndex + 1) % list.length;
+      renderMainArea();
+    } else if (e.key === 'ArrowLeft' || e.key === 'k' || e.key === 'h') {
+      e.preventDefault();
+      deckIndex = (deckIndex - 1 + list.length) % list.length;
+      renderMainArea();
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      const entry = list[deckIndex];
+      if (entry) advanceEntryStep(entry.id);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const entry = list[deckIndex];
+      if (entry) {
+        vscode.postMessage({ type: 'practiceInSandbox', entryId: entry.id });
+      }
+    } else if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      if (list.length > 1) {
+        let next = Math.floor(Math.random() * list.length);
+        if (next === deckIndex) next = (next + 1) % list.length;
+        deckIndex = next;
+        renderMainArea();
+      }
+    }
   });
 
-  updateOsButtons();
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    searchQuery = e.target.value || '';
+    deckIndex = 0;
+    renderMainArea();
+  });
+
+  updateHeaderButtons();
   renderCategoryBar();
-  renderCards();
+  renderMainArea();
 </script>
 </body>
 </html>`;
 }
 
-export function openPareditVisualGuide(context: vscode.ExtensionContext): void {
+export function openPareditVisualGuide(
+  context: vscode.ExtensionContext,
+  initialMode: GuideViewMode = 'grid'
+): void {
   if (activeGuidePanel) {
     activeGuidePanel.reveal(vscode.ViewColumn.Beside);
-    activeGuidePanel.webview.html = buildWebviewHtml(
-      activeGuidePanel.webview,
-      context.extensionUri
-    );
+    void activeGuidePanel.webview.postMessage({
+      type: 'setViewMode',
+      mode: initialMode,
+    });
     return;
   }
 
   const panel = vscode.window.createWebviewPanel(
     'calva.pareditVisualGuide',
-    'Paredit Visual Guide (GIFs)',
+    'Paredit Visual Guide & Card Deck',
     vscode.ViewColumn.Beside,
     {
       enableScripts: true,
@@ -1157,7 +1697,7 @@ export function openPareditVisualGuide(context: vscode.ExtensionContext): void {
   );
 
   activeGuidePanel = panel;
-  panel.webview.html = buildWebviewHtml(panel.webview, context.extensionUri);
+  panel.webview.html = buildWebviewHtml(panel.webview, context.extensionUri, initialMode);
   panel.webview.onDidReceiveMessage(handleWebviewMessage, undefined, context.subscriptions);
   panel.onDidDispose(
     () => {
@@ -1180,7 +1720,11 @@ export class PareditGuideSidebarProvider implements vscode.WebviewViewProvider {
         vscode.Uri.joinPath(this.context.extensionUri, 'assets', 'paredit'),
       ],
     };
-    webviewView.webview.html = buildWebviewHtml(webviewView.webview, this.context.extensionUri);
+    webviewView.webview.html = buildWebviewHtml(
+      webviewView.webview,
+      this.context.extensionUri,
+      'deck'
+    );
     webviewView.webview.onDidReceiveMessage(
       handleWebviewMessage,
       undefined,
@@ -1198,7 +1742,10 @@ export function registerPareditVisualGuide(context: vscode.ExtensionContext): vo
       { webviewOptions: { retainContextWhenHidden: true } }
     ),
     vscode.commands.registerCommand('calva.paredit.openVisualGuide', () => {
-      openPareditVisualGuide(context);
+      openPareditVisualGuide(context, 'grid');
+    }),
+    vscode.commands.registerCommand('calva.paredit.openCardDeck', () => {
+      openPareditVisualGuide(context, 'deck');
     })
   );
 }

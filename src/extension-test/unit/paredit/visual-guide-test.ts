@@ -17,12 +17,15 @@ describe('Paredit Visual Guide & Key-Press Trainer Model', () => {
     expect(PAREDIT_GUIDE_ENTRIES.length).toBeGreaterThanOrEqual(40);
 
     const assetsDir = path.resolve(__dirname, '../../../../assets/paredit');
+    const seenGifs = new Set<string>();
     for (const entry of PAREDIT_GUIDE_ENTRIES) {
       expect(entry.id).toBeTruthy();
       expect(entry.command).toBeTruthy();
       expect(entry.steps.length).toBeGreaterThanOrEqual(2);
       const gifPath = path.join(assetsDir, entry.gif);
       expect(fs.existsSync(gifPath)).toBe(true);
+      expect(seenGifs.has(entry.gif)).toBe(false);
+      seenGifs.add(entry.gif);
     }
   });
 

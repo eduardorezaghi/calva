@@ -2329,6 +2329,12 @@
       },
       {
         "category": "Calva Paredit",
+        "command": "calva.paredit.openCardDeck",
+        "title": "Open Shortcut Card Deck (One Shortcut at a Time)",
+        "icon": "$(note)"
+      },
+      {
+        "category": "Calva Paredit",
         "command": "paredit.togglemode",
         "title": "Toggle Paredit Mode",
         "when": "editorLangId == clojure && paredit:keyMap =~ /original|strict/",
@@ -3240,6 +3246,10 @@
       {
         "command": "calva.paredit.openVisualGuide",
         "key": "ctrl+alt+p g"
+      },
+      {
+        "command": "calva.paredit.openCardDeck",
+        "key": "ctrl+alt+p d"
       },
       {
         "command": "paredit.togglemode",

@@ -28,8 +28,8 @@ export class StatusBar {
     );
     this._guideBarItem.text = '$(book) Paredit';
     this._guideBarItem.tooltip =
-      'Open Calva Paredit Visual Guide & Key-Press Trainer (59 animated GIFs + Sandbox)';
-    this._guideBarItem.command = 'calva.paredit.openVisualGuide';
+      'Open Calva Paredit Visual Guide & 1-by-1 Card Deck (46 Clean GIFs + Sandbox)';
+    this._guideBarItem.command = 'calva.paredit.openCardDeck';
     this._guideBarItem.name = 'Calva: Paredit Visual Guide';
 
     this._visible = false;

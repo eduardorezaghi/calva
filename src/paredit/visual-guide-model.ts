@@ -241,8 +241,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     title: 'Raise Sexp',
     category: 'depth-split',
     essential: true,
-    gif: 'raise.gif',
-    secondaryGif: 'raise-sexp.gif',
+    gif: 'raise-sexp.gif',
     summary:
       'Replaces the entire enclosing parent form with the expression at the cursor — great for unwrapping a branch or debugging a subexpression.',
     shortcuts: {
@@ -372,7 +371,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.squeeze',
     title: 'Squeeze',
     category: 'depth-split',
-    gif: 'raise-sexp.gif',
+    gif: 'squeeze-sexp.gif',
     summary:
       'Replaces the current list with the form at cursor while copying the discarded siblings to the clipboard.',
     shortcuts: {
@@ -394,7 +393,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     title: 'Toggle Structural Ignore (#_) / Comment',
     category: 'depth-split',
     essential: true,
-    gif: 'rewrap.gif',
+    gif: 'toggle-structural-comment.gif',
     summary:
       'Toggles `#_` reader discard on the enclosing form when nothing is selected, or structural `;;` line comments when a region is selected.',
     shortcuts: {
@@ -416,7 +415,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.addRichComment',
     title: 'Add Rich (comment ...) Block',
     category: 'depth-split',
-    gif: 'open-list.gif',
+    gif: 'add-rich-comment.gif',
     summary:
       'Inserts a top-level `(comment ...)` playground below the current defun and places the cursor inside it.',
     shortcuts: {
@@ -501,7 +500,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.wrapAroundSet',
     title: 'Wrap Around #{ }',
     category: 'wrap-rewrap',
-    gif: 'wrap-around-curlies.gif',
+    gif: 'wrap-around-set.gif',
     summary: 'Wraps the expression at the cursor (or active selection) in a Clojure set literal `#{...}`.',
     shortcuts: {
       mac: 'ctrl+alt+shift+e',
@@ -542,7 +541,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.rewrapParens',
     title: 'Rewrap Enclosing Brackets → ( )',
     category: 'wrap-rewrap',
-    gif: 'rewrap.gif',
+    gif: 'rewrap-parens.gif',
     summary: 'Changes the enclosing `[...]`, `{...}`, `#{...}`, or `"..."` around the cursor into `(...)`.',
     shortcuts: {
       mac: 'ctrl+alt+r ctrl+alt+p',
@@ -562,7 +561,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.rewrapSquare',
     title: 'Rewrap Enclosing Brackets → [ ]',
     category: 'wrap-rewrap',
-    gif: 'rewrap.gif',
+    gif: 'rewrap-square.gif',
     summary: 'Changes the enclosing `(...)`, `{...}`, or `#{...}` around the cursor into a vector `[...]`.',
     shortcuts: {
       mac: 'ctrl+alt+r ctrl+alt+s',
@@ -582,7 +581,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.rewrapCurly',
     title: 'Rewrap Enclosing Brackets → { }',
     category: 'wrap-rewrap',
-    gif: 'rewrap.gif',
+    gif: 'rewrap-curly.gif',
     summary: 'Changes the enclosing brackets around the cursor into a map `{...}`.',
     shortcuts: {
       mac: 'ctrl+alt+r ctrl+alt+c',
@@ -602,7 +601,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.rewrapSet',
     title: 'Rewrap Enclosing Brackets → #{ }',
     category: 'wrap-rewrap',
-    gif: 'rewrap.gif',
+    gif: 'rewrap-set.gif',
     summary: 'Changes the enclosing brackets around the cursor into a set `#{...}`.',
     shortcuts: {
       mac: 'ctrl+alt+r ctrl+alt+e',
@@ -622,7 +621,7 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     command: 'paredit.rewrapQuote',
     title: 'Rewrap Enclosing Brackets → " "',
     category: 'wrap-rewrap',
-    gif: 'rewrap.gif',
+    gif: 'rewrap-quote.gif',
     summary: 'Changes the enclosing brackets around the cursor into double quotes `"..."`.',
     shortcuts: {
       mac: 'ctrl+alt+r ctrl+alt+q',
@@ -693,7 +692,6 @@ export const PAREDIT_GUIDE_ENTRIES: PareditGuideEntry[] = [
     category: 'navigation',
     essential: true,
     gif: 'drag-backward-forward.gif',
-    secondaryGif: 'drag-pairs-in-maps.gif',
     summary:
       'Moves the current form forward past the next sibling. Inside `let` bindings, `cond`, and `{:k v}` maps, automatically drags the entire pair together!',
     shortcuts: {
