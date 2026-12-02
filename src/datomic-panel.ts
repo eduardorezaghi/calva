@@ -7,6 +7,8 @@ import {
   buildDatomicQueryClj,
   DatomicPanelSnapshot,
   DatomicQueryOptions,
+  extractDatalogQueryFromText,
+  findEnclosingDatalogFormAtCursor,
   parseDatomicSnapshotEvalResult,
 } from './datomic-panel-model';
 
@@ -80,6 +82,14 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
             filter: typeof msg.filter === 'string' ? msg.filter : '',
             includeSchema: Boolean(msg.includeSchema),
             includeTxMeta: Boolean(msg.includeTxMeta),
+            datalogQuery:
+              typeof msg.datalogQuery === 'string'
+                ? msg.datalogQuery.trim() || undefined
+                : this.queryOpts.datalogQuery,
+            queryArgs:
+              typeof msg.queryArgs === 'string'
+                ? msg.queryArgs.trim() || undefined
+                : this.queryOpts.queryArgs,
           };
           void this.refreshFromSession(undefined, false);
           break;
@@ -124,6 +134,28 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     if (this.view) {
       void this.view.webview.postMessage({ type: 'setMode', mode: 'diff' });
     }
+  }
+
+  public async openDatalogQuery(datalogQuery: string, queryArgs?: string): Promise<void> {
+    this.queryOpts = {
+      ...this.queryOpts,
+      datalogQuery: datalogQuery.trim(),
+      queryArgs: queryArgs?.trim() || undefined,
+    };
+    await vscode.commands.executeCommand('calva.datomicView.focus');
+    await this.refreshFromSession(undefined, false);
+    if (this.view) {
+      void this.view.webview.postMessage({
+        type: 'setMode',
+        mode: 'query',
+        datalogQuery: this.queryOpts.datalogQuery,
+        queryArgs: this.queryOpts.queryArgs || '',
+      });
+    }
+  }
+
+  public getCurrentDatalogQuery(): string | undefined {
+    return this.queryOpts.datalogQuery;
   }
 
   public scheduleRefresh(session?: nrepl.NReplSession, delayMs = 180, captureStar1 = false): void {
@@ -530,6 +562,114 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     background: var(--header-bg);
     flex-shrink: 0;
   }
+  .query-bar {
+    display: none;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 10px;
+    background: var(--header-bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .query-bar.visible {
+    display: flex;
+  }
+  .query-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dq-input {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    height: 25px;
+  }
+  .dq-args {
+    width: 170px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    height: 25px;
+  }
+  .run-btn {
+    background: var(--vscode-button-background, #0e639c);
+    color: var(--vscode-button-foreground, #fff);
+    border: none;
+    border-radius: 3px;
+    height: 25px;
+    padding: 0 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .run-btn:hover {
+    background: var(--vscode-button-hoverBackground, #1177bb);
+  }
+  .sugg-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .sugg-chip {
+    background: rgba(128, 128, 128, 0.14);
+    color: var(--fg);
+    border: 1px solid var(--input-border);
+    border-radius: 3px;
+    padding: 1px 7px;
+    font-size: 10.5px;
+    font-family: var(--mono);
+    cursor: pointer;
+  }
+  .sugg-chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .q-section {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .q-sec-title {
+    font-weight: 600;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .idx-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .idx-avet { background: rgba(46, 160, 67, 0.22); color: var(--added-fg); }
+  .idx-eavt { background: rgba(77, 170, 252, 0.20); color: var(--accent); }
+  .idx-vaet { background: rgba(197, 134, 192, 0.22); color: var(--gen-fg); }
+  .idx-aevt { background: rgba(226, 192, 141, 0.20); color: var(--modified-fg); }
+  .idx-warn { background: rgba(241, 76, 76, 0.22); color: var(--removed-fg); }
+  .idx-fn   { background: rgba(128, 128, 128, 0.22); color: var(--fg); }
+  .schema-tag {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: rgba(128, 128, 128, 0.15);
+    color: var(--muted);
+    font-size: 10px;
+    margin-left: 5px;
+  }
+  .funnel-zero {
+    color: var(--removed-fg);
+    font-weight: 700;
+  }
+  .sample-inline {
+    color: var(--muted);
+    font-size: 10.5px;
+  }
 </style>
 </head>
 <body>
@@ -546,6 +686,7 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       <button data-mode="diff" class="active">Diff (before → after)</button>
       <button data-mode="tx">Tx Datoms</button>
       <button data-mode="table">Datoms Table</button>
+      <button data-mode="query">d/q Projection</button>
     </div>
 
     <div class="seg" id="tableTargetSeg" style="display:none">
@@ -561,6 +702,16 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     <label class="chk"><input type="checkbox" id="schemaChk"> schema</label>
 
     <span class="counts" id="countsSlot"></span>
+  </div>
+
+  <div class="query-bar" id="queryBar">
+    <div class="query-input-row">
+      <span class="lbl">d/q:</span>
+      <input id="dqInput" class="dq-input" type="text" placeholder="[:find ?e ?attr ?v :where [?e ?a ?v] [?a :db/ident ?attr]]  or  (d/q '[:find ...] db)">
+      <input id="dqArgsInput" class="dq-args" type="text" placeholder="Optional :in args (EDN)">
+      <button id="dqRunBtn" class="run-btn" title="Execute Datalog query & inspect Index/Clause Funnel">▶ Project d/q</button>
+    </div>
+    <div class="sugg-row" id="suggSlot"></div>
   </div>
 
   <div class="table-wrap" id="tableWrap">
@@ -595,6 +746,11 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
   const txMetaChk = document.getElementById('txMetaChk');
   const schemaChk = document.getElementById('schemaChk');
   const countsSlot = document.getElementById('countsSlot');
+  const queryBar = document.getElementById('queryBar');
+  const dqInput = document.getElementById('dqInput');
+  const dqArgsInput = document.getElementById('dqArgsInput');
+  const dqRunBtn = document.getElementById('dqRunBtn');
+  const suggSlot = document.getElementById('suggSlot');
   const tableWrap = document.getElementById('tableWrap');
   const footerSlot = document.getElementById('footerSlot');
 
@@ -671,10 +827,28 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       tableTarget: tableTarget,
       filter: filterInput.value || '',
       includeSchema: schemaChk.checked,
-      includeTxMeta: txMetaChk.checked
+      includeTxMeta: txMetaChk.checked,
+      datalogQuery: dqInput.value || '',
+      queryArgs: dqArgsInput.value || ''
     }, overrides || {});
     vscode.postMessage(payload);
   }
+
+  dqRunBtn.addEventListener('click', () => {
+    sendQuery({ datalogQuery: dqInput.value, queryArgs: dqArgsInput.value });
+  });
+  dqInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      sendQuery({ datalogQuery: dqInput.value, queryArgs: dqArgsInput.value });
+    }
+  });
+  dqArgsInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      sendQuery({ datalogQuery: dqInput.value, queryArgs: dqArgsInput.value });
+    }
+  });
 
   dbSelect.addEventListener('change', () => {
     chipFilter = '';
@@ -744,7 +918,13 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
     if (!btn) return;
     mode = btn.dataset.mode;
     for (const b of modeSeg.querySelectorAll('button')) b.classList.toggle('active', b === btn);
-    tableTargetSeg.style.display = mode === 'table' ? 'inline-flex' : 'none';
+    tableTargetSeg.style.display = (mode === 'table' || mode === 'query') ? 'inline-flex' : 'none';
+    queryBar.classList.toggle('visible', mode === 'query');
+    if (mode === 'query' && !dqInput.value && snap && snap.suggestedQueries && snap.suggestedQueries.length > 0) {
+      dqInput.value = snap.suggestedQueries[0].query;
+      sendQuery({ datalogQuery: dqInput.value });
+      return;
+    }
     renderTable();
   });
 
@@ -831,6 +1011,26 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       '<span class="c-add">+' + (dc.added || 0) + '</span>' +
       '<span class="c-mod">~' + (dc.modified || 0) + '</span>' +
       '<span class="c-rem">-' + (dc.retracted || 0) + '</span>';
+
+    // Suggested Datalog queries
+    const suggs = snap.suggestedQueries || [];
+    if (suggs.length > 0) {
+      suggSlot.innerHTML = '<span class="lbl">Starter queries:</span>' +
+        suggs.map((s, idx) =>
+          '<button class="sugg-chip" data-sugg="' + idx + '" title="' + esc(s.query) + '">' + esc(s.label) + '</button>'
+        ).join('');
+      for (const btn of suggSlot.querySelectorAll('button[data-sugg]')) {
+        btn.addEventListener('click', () => {
+          const item = suggs[Number(btn.dataset.sugg)];
+          if (item) {
+            dqInput.value = item.query;
+            sendQuery({ datalogQuery: item.query, queryArgs: dqArgsInput.value });
+          }
+        });
+      }
+    } else {
+      suggSlot.innerHTML = '';
+    }
   }
 
   function renderChip() {
@@ -1018,6 +1218,162 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
         (container.truncated > 0 ? ' (' + container.truncated + ' truncated — refine filter)' : '') +
         ' · Click E or A to filter, click V to copy [e a v tx added]';
       footerSlot.style.display = 'block';
+    } else if (mode === 'query') {
+      const qp = snap.queryProjection;
+      if (!qp) {
+        tableWrap.innerHTML = '<div class="empty">Enter a Datalog query above (e.g. <code>[:find ?e ?v :where [?e :attr ?v]]</code> or <code>(d/q \'[:find ...] db)</code>) or click a starter query chip to project results and inspect the Index &amp; Clause Funnel.</div>';
+        footerSlot.style.display = 'none';
+        return;
+      }
+      if (!qp.ok) {
+        tableWrap.innerHTML = '<div class="empty" style="color:var(--removed-fg)"><b>Datalog Query Error:</b> ' + esc(qp.error || 'Unknown error') + '</div>';
+        footerSlot.style.display = 'none';
+        return;
+      }
+
+      // 1. Clause & Index Funnel
+      const clauses = qp.clauses || [];
+      const funnelRows = clauses.map(c => {
+        const idxCls = c.warning
+          ? 'idx-warn'
+          : c.index === 'AVET'
+          ? 'idx-avet'
+          : c.index === 'EAVT'
+          ? 'idx-eavt'
+          : c.index === 'VAET'
+          ? 'idx-vaet'
+          : c.index === 'AEVT'
+          ? 'idx-aevt'
+          : 'idx-fn';
+        const deltaStr = typeof c.deltaRows === 'number' && c.deltaRows !== 0
+          ? ' (' + (c.deltaRows > 0 ? '+' + c.deltaRows : c.deltaRows) + ')'
+          : '';
+        const countHtml = c.error
+          ? '<span class="funnel-zero">Error: ' + esc(c.error) + '</span>'
+          : c.droppedToZero
+          ? '<span class="funnel-zero">0 rows ◀── Dropped to 0 here</span>'
+          : (typeof c.rowCount === 'number' ? ('<b>' + c.rowCount + '</b> row' + (c.rowCount === 1 ? '' : 's') + deltaStr) : '—');
+        const sampleStr = (c.samples || []).slice(0, 2).map(s =>
+          Object.entries(s).map(([k, v]) => k + '=' + v).join(' ')
+        ).join('  |  ');
+        return '<tr class="' + (c.droppedToZero ? 'row-retracted' : '') + '">' +
+          '<td class="col-tx">#' + c.step + '</td>' +
+          '<td style="white-space:nowrap"><span class="idx-badge ' + idxCls + '">' + esc(c.index) + '</span>' +
+            (c.schemaBadge ? '<span class="schema-tag">' + esc(c.schemaBadge) + '</span>' : '') + '</td>' +
+          '<td class="col-v" data-copy="' + esc(c.clause) + '" title="Click to copy clause"><code>' + styleGenerated(esc(c.clause)) + '</code></td>' +
+          '<td>' + esc(c.strategy) + '</td>' +
+          '<td style="white-space:nowrap">' + countHtml + '</td>' +
+          '<td class="sample-inline">' + styleGenerated(esc(sampleStr)) + '</td>' +
+          '</tr>';
+      }).join('');
+
+      const funnelHtml =
+        '<div class="q-section">' +
+        '<div class="q-sec-title">1. :where Clause &amp; Index Funnel (db-' + esc(snap.tableTarget || 'after') + ' @ t=' + (snap.tableTarget === 'before' ? snap.tBefore : snap.tAfter) + ')</div>' +
+        '<table><thead><tr>' +
+        '<th>Step</th><th>Index &amp; Schema</th><th>:where Clause</th><th>Lookup Strategy</th><th>Cumulative Rows</th><th>Sample Bindings</th>' +
+        '</tr></thead><tbody>' + funnelRows + '</tbody></table></div>';
+
+      // 2. Projected :find Results Table (with tBefore -> tAfter diff)
+      const cols = qp.columns || [];
+      const qdc = qp.diffCounts || { added: 0, removed: 0, unchanged: 0 };
+      const qRows = (qp.rows || []).filter(r => {
+        if (!chipFilter) return true;
+        return (r.cells || []).some(cell => cell.entityId === chipFilter || cell.value === chipFilter || cell.display.includes(chipFilter));
+      });
+
+      const colHeaders = '<th>Diff (t' + snap.tBefore + '→t' + snap.tAfter + ')</th>' +
+        cols.map(col => '<th>' + esc(col) + '</th>').join('');
+
+      const resBody = qRows.length === 0
+        ? '<tr><td colspan="' + (cols.length + 1) + '" class="lbl" style="padding:10px">0 tuples returned by query. Check the Clause Funnel above to see which clause filtered out all rows.</td></tr>'
+        : qRows.map(r => {
+            const trCls = r.diff === 'added' ? 'row-added' : r.diff === 'removed' ? 'row-retracted' : '';
+            const diffBadge = r.diff === 'added' ? '+ ADDED' : r.diff === 'removed' ? '- REMOVED' : '= UNCHANGED';
+            const cellsHtml = (r.cells || []).map(cell => {
+              if (cell.entityId) {
+                return '<td class="col-e" data-chip="' + esc(cell.entityId) + '" title="Click to filter by entity ' + esc(cell.entityId) + '">' +
+                  '<span class="eid">' + esc(cell.entityId) + '</span>' +
+                  (cell.entityLabel ? '<span class="eref">' + esc(cell.entityLabel) + '</span>' : '') + '</td>';
+              }
+              return '<td class="col-v" data-copy="' + esc(cell.value) + '" title="Click to copy value">' + styleGenerated(esc(cell.display)) + '</td>';
+            }).join('');
+            return '<tr class="' + trCls + '"><td class="col-op">' + diffBadge + '</td>' + cellsHtml + '</tr>';
+          }).join('');
+
+      const resultsHtml =
+        '<div class="q-section">' +
+        '<div class="q-sec-title">2. Projected :find Results (' + qp.totalRows + ' tuple' + (qp.totalRows === 1 ? '' : 's') +
+        ' · ' + (qp.elapsedMs ?? 0) + ' ms · ' +
+        '<span class="c-add">+' + (qdc.added || 0) + ' added</span> ' +
+        '<span class="c-rem">-' + (qdc.removed || 0) + ' removed</span> ' +
+        '<span>=' + (qdc.unchanged || 0) + ' unchanged</span>)</div>' +
+        '<table><thead><tr>' + colHeaders + '</tr></thead><tbody>' + resBody + '</tbody></table></div>';
+
+      // 3. Underlying EAVT Index Datoms touched by query
+      const md = qp.matchedDatoms || { rows: [], total: 0, truncated: 0 };
+      const mdRows = (md.rows || []).filter(matchesClientChip);
+      const mdBody = mdRows.map(r => {
+        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + r.v + ' ' + r.tx + ' ' + r.added + ']';
+        return '<tr class="row-added">' +
+          '<td class="col-e" data-chip="' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
+            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
+          '<td class="col-a" data-chip="' + esc(r.a) + '">' + esc(r.a) + '</td>' +
+          '<td class="col-v" data-copy="' + esc(copyEdn) + '">' + styleGenerated(esc(r.v)) + '</td>' +
+          '<td class="col-tx">' + r.tx + '</td>' +
+          '</tr>';
+      }).join('');
+
+      const datomsHtml = mdRows.length > 0
+        ? ('<div class="q-section">' +
+           '<div class="q-sec-title">3. Underlying :eavt Index Datoms Matched (' + mdRows.length + ' of ' + md.total + ' datoms)</div>' +
+           '<table><thead><tr><th>E</th><th>Attribute (A)</th><th>Value (V)</th><th>Tx (t)</th></tr></thead><tbody>' +
+           mdBody + '</tbody></table></div>')
+        : '';
+
+      tableWrap.innerHTML = funnelHtml + resultsHtml + datomsHtml;
+      footerSlot.textContent = 'd/q Projection (' + (qp.findMode || 'rel') + ') · ' + clauses.length + ' clauses · ' +
+        qp.totalRows + ' result tuples · ' + (qp.elapsedMs ?? 0) + ' ms · Click any E or :attr to filter';
+      footerSlot.style.display = 'block';
+    } else {
+      const container = (mode === 'tx' ? snap.txDatoms : snap.datomsTable) || { rows: [], total: 0, truncated: 0 };
+      const rows = sortRows(container.rows.filter(matchesClientChip), false);
+      if (rows.length === 0) {
+        tableWrap.innerHTML = '<div class="empty">No datoms matched the selected range/filter.</div>';
+        footerSlot.style.display = 'none';
+        return;
+      }
+      const body = rows.map(r => {
+        const cls = r.added ? 'row-added' : 'row-retracted';
+        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + r.v + ' ' + r.tx + ' ' + r.added + ']';
+        return '<tr class="' + cls + '">' +
+          (mode === 'tx' ? '<td class="col-op">' + (r.added ? '+ assert' : '- retract') + '</td>' : '') +
+          '<td class="col-e" data-chip="' + esc(r.e) + '" title="Click to filter by entity ' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
+            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
+          '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
+          '<td class="col-v" data-copy="' + esc(copyEdn) + '" title="Click to copy datom EDN">' + styleGenerated(esc(r.v)) + '</td>' +
+          '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
+          (mode === 'table' ? '<td class="col-tx">' + (r.added ? 'true' : 'false') + '</td>' : '') +
+          '</tr>';
+      }).join('');
+
+      tableWrap.innerHTML =
+        '<table><thead><tr>' +
+        (mode === 'tx' ? '<th>Op</th>' : '') +
+        th('e', 'E') +
+        th('a', 'Attribute (A)') +
+        th('v', 'Value (V)') +
+        th('tx', 'Tx (t)') +
+        (mode === 'table' ? '<th>Added</th>' : '') +
+        '</tr></thead><tbody>' + body + '</tbody></table>';
+
+      const targetLabel = mode === 'table'
+        ? ('db-' + (snap.tableTarget || 'after') + ' (t=' + (snap.tableTarget === 'before' ? snap.tBefore : snap.tAfter) + ')')
+        : ('tx-range (' + snap.tBefore + ', ' + snap.tAfter + ']');
+      footerSlot.textContent = targetLabel + ' · Showing ' + rows.length + ' of ' + container.total + ' datoms' +
+        (container.truncated > 0 ? ' (' + container.truncated + ' truncated — refine filter)' : '') +
+        ' · Click E or A to filter, click V to copy [e a v tx added]';
+      footerSlot.style.display = 'block';
     }
 
     // Attach table header sort & cell click handlers
@@ -1058,6 +1414,9 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       if (msg.opts && msg.opts.presetId) {
         selectedPresetId = msg.opts.presetId;
       }
+      if (msg.opts && typeof msg.opts.datalogQuery === 'string' && !dqInput.value) {
+        dqInput.value = msg.opts.datalogQuery;
+      }
       renderControls();
       renderTable();
     } else if (msg?.type === 'setMode' && msg.mode) {
@@ -1065,7 +1424,14 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
       for (const b of modeSeg.querySelectorAll('button')) {
         b.classList.toggle('active', b.dataset.mode === mode);
       }
-      tableTargetSeg.style.display = mode === 'table' ? 'inline-flex' : 'none';
+      tableTargetSeg.style.display = (mode === 'table' || mode === 'query') ? 'inline-flex' : 'none';
+      queryBar.classList.toggle('visible', mode === 'query');
+      if (typeof msg.datalogQuery === 'string') {
+        dqInput.value = msg.datalogQuery;
+      }
+      if (typeof msg.queryArgs === 'string') {
+        dqArgsInput.value = msg.queryArgs;
+      }
       renderTable();
     }
   });
@@ -1127,7 +1493,36 @@ export function registerDatomicPanelView(
           void provider.refreshFromSession(undefined, false, true);
         }
       }
-    )
+    ),
+    vscode.commands.registerCommand('calva.datomic.explainQueryAtCursor', async () => {
+      const editor = util.tryToGetActiveTextEditor();
+      let detectedQuery: string | null = null;
+      if (editor) {
+        const selText = editor.document.getText(editor.selection);
+        const fromSel = extractDatalogQueryFromText(selText);
+        if (fromSel) {
+          detectedQuery = fromSel.query;
+        } else {
+          const offset = editor.document.offsetAt(editor.selection.active);
+          detectedQuery = findEnclosingDatalogFormAtCursor(editor.document.getText(), offset);
+        }
+      }
+      if (!detectedQuery) {
+        const entered = await vscode.window.showInputBox({
+          title: 'Project / Explain Datomic Query (d/q)',
+          prompt:
+            'Enter a Datalog query vector [:find ... :where ...] or (d/q ...) form to project against the active DB',
+          value:
+            provider.getCurrentDatalogQuery() ||
+            '[:find ?e ?ident ?v :where [?e ?a ?v] [?a :db/ident ?ident]]',
+        });
+        if (!entered || !entered.trim()) {
+          return;
+        }
+        detectedQuery = entered.trim();
+      }
+      await provider.openDatalogQuery(detectedQuery);
+    })
   );
 
   return provider;

@@ -69,6 +69,55 @@ export interface BoundedRows<T> {
   truncated: number;
 }
 
+export interface DatomicSuggestedQuery {
+  label: string;
+  query: string;
+}
+
+export interface DatomicClauseStep {
+  step: number;
+  clause: string;
+  index: string;
+  strategy: string;
+  warning: boolean;
+  attrIdent?: string | null;
+  schemaBadge?: string | null;
+  vars: string[];
+  boundVars: string[];
+  rowCount?: number;
+  deltaRows?: number;
+  droppedToZero?: boolean;
+  samples?: Array<Record<string, string>>;
+  error?: string | null;
+}
+
+export interface DatomicProjectedCell {
+  value: string;
+  display: string;
+  entityId?: string | null;
+  entityLabel?: string | null;
+}
+
+export interface DatomicProjectedRow {
+  diff: 'added' | 'removed' | 'unchanged' | string;
+  cells: DatomicProjectedCell[];
+}
+
+export interface DatomicQueryProjection {
+  ok: boolean;
+  query: string;
+  error?: string | null;
+  columns?: string[];
+  findMode?: string;
+  elapsedMs?: number;
+  clauses?: DatomicClauseStep[];
+  totalRows?: number;
+  truncatedRows?: number;
+  diffCounts?: { added: number; removed: number; unchanged: number };
+  rows?: DatomicProjectedRow[];
+  matchedDatoms?: BoundedRows<DatomRow>;
+}
+
 export interface DatomicPanelSnapshot {
   available: boolean;
   reason?: string;
@@ -88,6 +137,8 @@ export interface DatomicPanelSnapshot {
   entityDiffs?: BoundedRows<EntityDiffRow>;
   txDatoms?: BoundedRows<DatomRow>;
   datomsTable?: BoundedRows<DatomRow>;
+  suggestedQueries?: DatomicSuggestedQuery[];
+  queryProjection?: DatomicQueryProjection | null;
 }
 
 export interface DatomicQueryOptions {
@@ -99,6 +150,8 @@ export interface DatomicQueryOptions {
   filter?: string;
   includeSchema?: boolean;
   includeTxMeta?: boolean;
+  datalogQuery?: string;
+  queryArgs?: string;
   maxRows?: number;
 }
 
@@ -139,6 +192,12 @@ export function buildDatomicQueryClj(opts: DatomicQueryOptions = {}, captureStar
   }
   if (opts.includeTxMeta) {
     entries.push(':includeTxMeta true');
+  }
+  if (opts.datalogQuery && opts.datalogQuery.trim().length > 0) {
+    entries.push(`:datalogQuery "${ednEscapeString(opts.datalogQuery.trim())}"`);
+  }
+  if (opts.queryArgs && opts.queryArgs.trim().length > 0) {
+    entries.push(`:queryArgs "${ednEscapeString(opts.queryArgs.trim())}"`);
   }
   entries.push(`:maxRows ${opts.maxRows ?? 500}`);
 
@@ -186,6 +245,100 @@ export function parseDatomicSnapshotEvalResult(
   } catch {
     return null;
   }
+}
+
+/**
+ * Extracts a Datalog query string (and optional literal `:in` args) from a Clojure
+ * selection or form at cursor.
+ */
+export function extractDatalogQueryFromText(
+  rawText: string | undefined | null
+): { query: string; args?: string } | null {
+  if (!rawText) {
+    return null;
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed || !trimmed.includes(':find')) {
+    return null;
+  }
+  return { query: trimmed };
+}
+
+/**
+ * Given full document text and a cursor offset, finds the smallest enclosing balanced
+ * `[...]`, `{...}`, or `(d/q ...)` form containing `:find`.
+ */
+export function findEnclosingDatalogFormAtCursor(text: string, offset: number): string | null {
+  if (!text || offset < 0 || offset > text.length) {
+    return null;
+  }
+  const openChars = new Set(['[', '(', '{']);
+  const closeMap: Record<string, string> = { '[': ']', '(': ')', '{': '}' };
+
+  const extractBalanced = (startIdx: number): string | null => {
+    const firstCh = text[startIdx];
+    const targetClose = closeMap[firstCh];
+    if (!targetClose) {
+      return null;
+    }
+    const stack: string[] = [targetClose];
+    let inString = false;
+    let inComment = false;
+    for (let i = startIdx + 1; i < text.length; i++) {
+      const ch = text[i];
+      if (inComment) {
+        if (ch === '\n') {
+          inComment = false;
+        }
+        continue;
+      }
+      if (inString) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === ';') {
+        inComment = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (openChars.has(ch)) {
+        stack.push(closeMap[ch]);
+      } else if (ch === stack[stack.length - 1]) {
+        stack.pop();
+        if (stack.length === 0) {
+          return text.slice(startIdx, i + 1);
+        }
+      }
+    }
+    return null;
+  };
+
+  // Walk backward from cursor to find candidate opening brackets/parens that enclose `offset`
+  const candidates: string[] = [];
+  for (let pos = Math.min(offset, text.length - 1); pos >= 0; pos--) {
+    const ch = text[pos];
+    if (openChars.has(ch)) {
+      const slice = extractBalanced(pos);
+      if (slice && pos + slice.length >= offset && slice.includes(':find')) {
+        const prefixQuote = pos > 0 && text[pos - 1] === "'" ? "'" : '';
+        candidates.push(prefixQuote + slice);
+        // If we found a `(d/q ...)` or `(q ...)` call, prefer it and stop
+        if (/^\(\s*(?:[\w.]+\/)?q\b/.test(slice)) {
+          return slice;
+        }
+      }
+    }
+  }
+  return candidates[0] ?? null;
 }
 
 /**

@@ -4,6 +4,8 @@ import {
   computeInlineDiffSegments,
   DatomRow,
   EntityDiffRow,
+  extractDatalogQueryFromText,
+  findEnclosingDatalogFormAtCursor,
   parseDatomicSnapshotEvalResult,
   sortDatomRows,
   sortEntityDiffRows,
@@ -22,6 +24,8 @@ describe('Datomic Datoms Table & Diff model', () => {
           filter: ':account/id "abc"',
           includeSchema: true,
           includeTxMeta: true,
+          datalogQuery: '[:find ?e ?v :where [?e :acct/status ?v]]',
+          queryArgs: ':active',
         },
         true
       );
@@ -33,6 +37,30 @@ describe('Datomic Datoms Table & Diff model', () => {
       expectLib.expect(clj).toContain(':filter ":account/id \\"abc\\""');
       expectLib.expect(clj).toContain(':includeSchema true');
       expectLib.expect(clj).toContain(':includeTxMeta true');
+      expectLib.expect(clj).toContain(':datalogQuery "[:find ?e ?v :where [?e :acct/status ?v]]"');
+      expectLib.expect(clj).toContain(':queryArgs ":active"');
+    });
+
+    it('extracts enclosing Datalog query or (d/q ...) call at cursor offset', () => {
+      const doc = `(ns my.test
+  (:require [datomic.api :as d]))
+
+(defn active-accounts [db]
+  (d/q '[:find ?e ?limit
+         :in $ ?status
+         :where [?e :acct/status ?status]
+                [?e :acct/limit ?limit]]
+       db :active))`;
+      const idxInsideWhere = doc.indexOf(':acct/limit');
+      const extracted = findEnclosingDatalogFormAtCursor(doc, idxInsideWhere);
+      expectLib.expect(extracted).toContain('(d/q ');
+      expectLib.expect(extracted).toContain(':find ?e ?limit');
+      expectLib.expect(extracted).toContain('db :active)');
+
+      expectLib
+        .expect(extractDatalogQueryFromText('[:find ?e :where [?e :a ?v]]'))
+        .toEqual({ query: '[:find ?e :where [?e :a ?v]]' });
+      expectLib.expect(extractDatalogQueryFromText('(println "hello")')).toBeNull();
     });
 
     it('parses EDN-quoted JSON strings returned by nREPL', () => {

@@ -3057,6 +3057,13 @@
       },
       {
         "category": "Calva",
+        "command": "calva.datomic.explainQueryAtCursor",
+        "title": "Datomic: Project / Explain Datalog Query at Cursor (d/q)",
+        "shortTitle": "Project d/q",
+        "icon": "$(search)"
+      },
+      {
+        "category": "Calva",
         "command": "calva.addToInspector",
         "title": "Add Selection or Current Form to Inspector",
         "icon": "$(inspect)"
@@ -3250,6 +3257,11 @@
       {
         "command": "calva.paredit.openCardDeck",
         "key": "ctrl+alt+p d"
+      },
+      {
+        "command": "calva.datomic.explainQueryAtCursor",
+        "key": "ctrl+alt+d q",
+        "when": "editorLangId == clojure"
       },
       {
         "command": "paredit.togglemode",
@@ -4565,14 +4577,19 @@
           "group": "navigation@3"
         },
         {
-          "command": "calva.datomic.refresh",
+          "command": "calva.datomic.explainQueryAtCursor",
           "when": "view == calva.datomicView",
           "group": "navigation@1"
         },
         {
-          "command": "calva.datomic.clear",
+          "command": "calva.datomic.refresh",
           "when": "view == calva.datomicView",
           "group": "navigation@2"
+        },
+        {
+          "command": "calva.datomic.clear",
+          "when": "view == calva.datomicView",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
