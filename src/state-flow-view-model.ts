@@ -101,6 +101,258 @@ export interface StateFlowSnapshot {
   replState?: StateFlowReplState | null;
 }
 
+// ---------------------------------------------------------------------------
+// Zero-dependency Clojure / EDN Structural Pretty-Printer (`formatEdnPretty`)
+// ---------------------------------------------------------------------------
+
+type EdnAstNode =
+  | { type: 'atom'; text: string }
+  | { type: 'tagged'; tag: string; value: EdnAstNode }
+  | { type: 'coll'; open: '{' | '[' | '(' | '#{'; close: '}' | ']' | ')'; items: EdnAstNode[] };
+
+function tokenizeEdn(input: string): string[] {
+  const tokens: string[] = [];
+  const n = input.length;
+  let i = 0;
+  while (i < n) {
+    const ch = input[i];
+    // Whitespace or commas
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',') {
+      i++;
+      continue;
+    }
+    // Comment
+    if (ch === ';') {
+      while (i < n && input[i] !== '\n') {
+        i++;
+      }
+      continue;
+    }
+    // Dispatch reader macro: `#{`, `#_`, `#function[...]`, `#uuid`, `#nu/time`, etc.
+    if (ch === '#') {
+      if (input[i + 1] === '{') {
+        tokens.push('#{');
+        i += 2;
+        continue;
+      }
+      // `#function[...]` or `#<...>`
+      let j = i + 1;
+      while (
+        j < n &&
+        input[j] !== ' ' &&
+        input[j] !== '\t' &&
+        input[j] !== '\n' &&
+        input[j] !== '\r' &&
+        input[j] !== ',' &&
+        input[j] !== '{' &&
+        input[j] !== '}' &&
+        input[j] !== '(' &&
+        input[j] !== ')' &&
+        input[j] !== '"'
+      ) {
+        if (input[j] === '[') {
+          let depth = 1;
+          j++;
+          while (j < n && depth > 0) {
+            if (input[j] === '[') depth++;
+            else if (input[j] === ']') depth--;
+            j++;
+          }
+          break;
+        }
+        j++;
+      }
+      tokens.push(input.slice(i, j));
+      i = j;
+      continue;
+    }
+    // Delimiters
+    if (ch === '{' || ch === '}' || ch === '[' || ch === ']' || ch === '(' || ch === ')') {
+      tokens.push(ch);
+      i++;
+      continue;
+    }
+    // String literal
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (input[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (input[j] === '"') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      tokens.push(input.slice(i, j));
+      i = j;
+      continue;
+    }
+    // Atom (keyword, symbol, number, boolean)
+    let j = i;
+    while (
+      j < n &&
+      input[j] !== ' ' &&
+      input[j] !== '\t' &&
+      input[j] !== '\n' &&
+      input[j] !== '\r' &&
+      input[j] !== ',' &&
+      input[j] !== '{' &&
+      input[j] !== '}' &&
+      input[j] !== '[' &&
+      input[j] !== ']' &&
+      input[j] !== '(' &&
+      input[j] !== ')' &&
+      input[j] !== '"'
+    ) {
+      j++;
+    }
+    tokens.push(input.slice(i, j));
+    i = j;
+  }
+  return tokens;
+}
+
+function parseEdnTokens(tokens: string[]): EdnAstNode[] {
+  let pos = 0;
+
+  function parseOne(): EdnAstNode {
+    const tok = tokens[pos++];
+    if (tok === '{' || tok === '[' || tok === '(' || tok === '#{') {
+      const close = tok === '{' || tok === '#{' ? '}' : tok === '[' ? ']' : ')';
+      const items: EdnAstNode[] = [];
+      while (pos < tokens.length && tokens[pos] !== close) {
+        items.push(parseOne());
+      }
+      if (pos < tokens.length && tokens[pos] === close) {
+        pos++;
+      }
+      return { type: 'coll', open: tok, close, items };
+    }
+    if (
+      tok.startsWith('#') &&
+      tok.length > 1 &&
+      !tok.includes('[') &&
+      !tok.startsWith('#<') &&
+      pos < tokens.length &&
+      tokens[pos] !== '}' &&
+      tokens[pos] !== ']' &&
+      tokens[pos] !== ')'
+    ) {
+      const val = parseOne();
+      return { type: 'tagged', tag: tok, value: val };
+    }
+    return { type: 'atom', text: tok };
+  }
+
+  const roots: EdnAstNode[] = [];
+  while (pos < tokens.length) {
+    if (tokens[pos] === '}' || tokens[pos] === ']' || tokens[pos] === ')') {
+      pos++;
+      continue;
+    }
+    roots.push(parseOne());
+  }
+  return roots;
+}
+
+function singleLineEdn(node: EdnAstNode): string {
+  if (node.type === 'atom') {
+    return node.text;
+  }
+  if (node.type === 'tagged') {
+    return `${node.tag} ${singleLineEdn(node.value)}`;
+  }
+  if (node.open === '{') {
+    const pairs: string[] = [];
+    for (let i = 0; i < node.items.length; i += 2) {
+      const k = singleLineEdn(node.items[i]);
+      const v = i + 1 < node.items.length ? singleLineEdn(node.items[i + 1]) : '';
+      pairs.push(v ? `${k} ${v}` : k);
+    }
+    return `{${pairs.join(', ')}}`;
+  }
+  return `${node.open}${node.items.map(singleLineEdn).join(' ')}${node.close}`;
+}
+
+function printEdnNode(node: EdnAstNode, indent: number, maxWidth: number): string {
+  const oneLine = singleLineEdn(node);
+  if (indent + oneLine.length <= maxWidth && !oneLine.includes('\n')) {
+    return oneLine;
+  }
+  if (node.type === 'atom') {
+    return node.text;
+  }
+  if (node.type === 'tagged') {
+    const prefix = `${node.tag} `;
+    return prefix + printEdnNode(node.value, indent + prefix.length, maxWidth);
+  }
+
+  const childIndent = indent + node.open.length;
+  const pad = ' '.repeat(childIndent);
+
+  if (node.open === '{') {
+    if (node.items.length === 0) {
+      return '{}';
+    }
+    const pairLines: string[] = [];
+    for (let i = 0; i < node.items.length; i += 2) {
+      const kNode = node.items[i];
+      const vNode = node.items[i + 1];
+      const kStr = singleLineEdn(kNode);
+      if (!vNode) {
+        pairLines.push(kStr);
+        continue;
+      }
+      const vOne = singleLineEdn(vNode);
+      const sameLineLen = childIndent + kStr.length + 1 + vOne.length;
+      if (sameLineLen <= maxWidth && !vOne.includes('\n')) {
+        pairLines.push(`${kStr} ${vOne}`);
+      } else if (kStr.length <= 22) {
+        const vFormatted = printEdnNode(vNode, childIndent + kStr.length + 1, maxWidth);
+        pairLines.push(`${kStr} ${vFormatted}`);
+      } else {
+        const nextIndent = childIndent + 2;
+        const vFormatted = printEdnNode(vNode, nextIndent, maxWidth);
+        pairLines.push(`${kStr}\n${' '.repeat(nextIndent)}${vFormatted}`);
+      }
+    }
+    return `{${pairLines.join(`\n${pad}`)}}`;
+  }
+
+  // Vector, Set, or List
+  if (node.items.length === 0) {
+    return `${node.open}${node.close}`;
+  }
+  const elemLines = node.items.map((it) => printEdnNode(it, childIndent, maxWidth));
+  return `${node.open}${elemLines.join(`\n${pad}`)}${node.close}`;
+}
+
+/**
+ * Formats a compact/single-line Clojure EDN string into readable multi-line indentation.
+ */
+export function formatEdnPretty(rawEdn: string | undefined | null, maxWidth = 84): string {
+  if (!rawEdn) {
+    return '';
+  }
+  const trimmed = rawEdn.trim();
+  if (!trimmed) {
+    return '';
+  }
+  try {
+    const tokens = tokenizeEdn(trimmed);
+    if (tokens.length === 0) {
+      return trimmed;
+    }
+    const roots = parseEdnTokens(tokens);
+    return roots.map((r) => printEdnNode(r, 0, maxWidth)).join('\n\n');
+  } catch {
+    return trimmed;
+  }
+}
+
 export type StateFlowNodeIcon =
   | 'run-pass'
   | 'run-fail'
@@ -427,7 +679,7 @@ function buildGroupedComponentNodes(
       kind: 'map',
       count: items.length,
       preview: namesPreview,
-      edn: items.map((it) => `${it.key} ${it.edn || it.preview}`).join('\n'),
+      edn: `{${items.map((it) => `${it.key} ${it.edn || it.preview}`).join(' ')}}`,
       children: items,
     };
     const itemNodes = buildValueNodes(synthParent, groupId).map((n, idx) => {
@@ -441,6 +693,9 @@ function buildGroupedComponentNodes(
       id: groupId,
       label: `${spec.label} (${items.length})`,
       description: namesPreview + (items.length > 5 ? ', …' : ''),
+      tooltipHeader: `${spec.label} (${items.length})`,
+      tooltipEdn: synthParent.edn,
+      edn: synthParent.edn,
       icon: spec.icon,
       collapsible: spec.defaultExpanded ? 'expanded' : 'collapsed',
       contextValue: 'stateFlow.section',

@@ -13,7 +13,7 @@ import {
   sortDatomRows,
   sortEntityDiffRows,
 } from '../../datomic-panel-model';
-import { buildStateFlowTree } from '../../state-flow-view-model';
+import { buildStateFlowTree, formatEdnPretty } from '../../state-flow-view-model';
 
 describe('Datomic Datoms Table & Diff model', () => {
   describe('buildDatomicQueryClj & parseDatomicSnapshotEvalResult', () => {
@@ -172,6 +172,30 @@ describe('Datomic Datoms Table & Diff model', () => {
         from: 1018,
         to: 1021,
       });
+    });
+
+    it('pretty-prints nested Clojure EDN maps, vectors, sets, and reader tags across multiple lines', () => {
+      const dense =
+        '{delta {:consumed-messages {:experiment-updated ({:topic :experiment-updated, :message {:experiments #{:cc-accounts-feature-check}, :reason :experiment-update}, :produced-at #nu/time "2026-12-03T14:50:14.386Z"})}, :logs {:info [{:line 35, :cid "CID", :settings {:backoff true, :retries 0}}]}}}';
+      const pretty = formatEdnPretty(dense, 60);
+      expectLib.expect(pretty.split('\n').length).toBeGreaterThan(5);
+      expectLib.expect(pretty).toContain(':consumed-messages');
+      expectLib.expect(pretty).toContain('#{:cc-accounts-feature-check}');
+      expectLib.expect(pretty).toContain('#nu/time "2026-12-03T14:50:14.386Z"');
+
+      // Also validate the embedded Webview <script> in state-flow-view.ts
+      const sfSrcPath = path.resolve(__dirname, '../../../src/state-flow-view.ts');
+      const sfSrc = fs.readFileSync(sfSrcPath, 'utf8');
+      const htmlMatch = sfSrc.match(/return `(<!DOCTYPE html>[\s\S]*?)`;/);
+      expectLib.expect(htmlMatch).not.toBeNull();
+      const renderedHtml = new Function(
+        'webview',
+        'nonce',
+        'return `' + htmlMatch![1] + '`;'
+      )({ cspSource: 'vscode-webview:' }, 'test-nonce');
+      const scriptMatch = renderedHtml.match(/<script[^>]*>([\s\S]*?)<\/script>/);
+      expectLib.expect(scriptMatch).not.toBeNull();
+      expectLib.expect(() => new vm.Script(scriptMatch![1])).not.toThrow();
     });
   });
 });

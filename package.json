@@ -3030,9 +3030,23 @@
       {
         "category": "Calva",
         "command": "calva.stateFlow.copyEdn",
-        "title": "State-Flow: Copy Value as EDN",
-        "shortTitle": "Copy EDN",
+        "title": "State-Flow: Copy Value as Formatted EDN",
+        "shortTitle": "Copy Formatted EDN",
         "icon": "$(copy)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.stateFlow.openValueViewer",
+        "title": "State-Flow: Open Formatted Fullscreen Visualization",
+        "shortTitle": "Fullscreen View",
+        "icon": "$(screen-full)"
+      },
+      {
+        "category": "Calva",
+        "command": "calva.stateFlow.openValueInEditor",
+        "title": "State-Flow: Open Formatted Value in Clojure Editor (.edn)",
+        "shortTitle": "Open in Editor",
+        "icon": "$(go-to-file)"
       },
       {
         "category": "Calva",
@@ -4609,9 +4623,19 @@
           "group": "inline@4"
         },
         {
-          "command": "calva.stateFlow.copyEdn",
+          "command": "calva.stateFlow.openValueViewer",
           "when": "view == calva.stateFlow && viewItem == stateFlow.value",
           "group": "inline@1"
+        },
+        {
+          "command": "calva.stateFlow.openValueInEditor",
+          "when": "view == calva.stateFlow && viewItem == stateFlow.value",
+          "group": "inline@2"
+        },
+        {
+          "command": "calva.stateFlow.copyEdn",
+          "when": "view == calva.stateFlow && viewItem == stateFlow.value",
+          "group": "inline@3"
         },
         {
           "command": "calva.datomic.openStepDiff",
