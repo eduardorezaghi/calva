@@ -258,15 +258,18 @@ export function extractDatalogQueryFromText(
     return null;
   }
   const trimmed = rawText.trim();
-  if (!trimmed || !trimmed.includes(':find')) {
+  if (!trimmed) {
     return null;
   }
-  return { query: trimmed };
+  if (trimmed.includes(':find') || /\(\s*(?:[\w.]+\/)?q\b/.test(trimmed)) {
+    return { query: trimmed };
+  }
+  return null;
 }
 
 /**
  * Given full document text and a cursor offset, finds the smallest enclosing balanced
- * `[...]`, `{...}`, or `(d/q ...)` form containing `:find`.
+ * `[...]`, `{...}`, or `(d/q ...)` form containing `:find` or a `d/q` call.
  */
 export function findEnclosingDatalogFormAtCursor(text: string, offset: number): string | null {
   if (!text || offset < 0 || offset > text.length) {
@@ -328,7 +331,11 @@ export function findEnclosingDatalogFormAtCursor(text: string, offset: number): 
     const ch = text[pos];
     if (openChars.has(ch)) {
       const slice = extractBalanced(pos);
-      if (slice && pos + slice.length >= offset && slice.includes(':find')) {
+      if (
+        slice &&
+        pos + slice.length >= offset &&
+        (slice.includes(':find') || /\(\s*(?:[\w.]+\/)?q\b/.test(slice))
+      ) {
         const prefixQuote = pos > 0 && text[pos - 1] === "'" ? "'" : '';
         candidates.push(prefixQuote + slice);
         // If we found a `(d/q ...)` or `(q ...)` call, prefer it and stop

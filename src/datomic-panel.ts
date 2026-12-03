@@ -288,7 +288,7 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style nonce="${nonce}">
   :root {
@@ -1179,49 +1179,10 @@ export class DatomicPanelViewProvider implements vscode.WebviewViewProvider {
         (totalCollapsed > 0 ? ' · ' + totalCollapsed + ' unchanged omitted' : '') +
         ' · Click hunk/attribute to filter, click fold bar to expand unchanged';
       footerSlot.style.display = 'block';
-    } else {
-      const container = (mode === 'tx' ? snap.txDatoms : snap.datomsTable) || { rows: [], total: 0, truncated: 0 };
-      const rows = sortRows(container.rows.filter(matchesClientChip), false);
-      if (rows.length === 0) {
-        tableWrap.innerHTML = '<div class="empty">No datoms matched the selected range/filter.</div>';
-        footerSlot.style.display = 'none';
-        return;
-      }
-      const body = rows.map(r => {
-        const cls = r.added ? 'row-added' : 'row-retracted';
-        const copyEdn = '[' + r.e + ' ' + r.a + ' ' + r.v + ' ' + r.tx + ' ' + r.added + ']';
-        return '<tr class="' + cls + '">' +
-          (mode === 'tx' ? '<td class="col-op">' + (r.added ? '+ assert' : '- retract') + '</td>' : '') +
-          '<td class="col-e" data-chip="' + esc(r.e) + '" title="Click to filter by entity ' + esc(r.e) + '"><span class="eid">' + esc(r.e) + '</span>' +
-            (r.entityLabel ? '<span class="eref">' + esc(r.entityLabel) + '</span>' : '') + '</td>' +
-          '<td class="col-a" data-chip="' + esc(r.a) + '" title="Click to filter by attribute">' + esc(r.a) + '</td>' +
-          '<td class="col-v" data-copy="' + esc(copyEdn) + '" title="Click to copy datom EDN">' + styleGenerated(esc(r.v)) + '</td>' +
-          '<td class="col-tx" title="' + esc(r.txInstant || '') + '">' + r.tx + '</td>' +
-          (mode === 'table' ? '<td class="col-tx">' + (r.added ? 'true' : 'false') + '</td>' : '') +
-          '</tr>';
-      }).join('');
-
-      tableWrap.innerHTML =
-        '<table><thead><tr>' +
-        (mode === 'tx' ? '<th>Op</th>' : '') +
-        th('e', 'E') +
-        th('a', 'Attribute (A)') +
-        th('v', 'Value (V)') +
-        th('tx', 'Tx (t)') +
-        (mode === 'table' ? '<th>Added</th>' : '') +
-        '</tr></thead><tbody>' + body + '</tbody></table>';
-
-      const targetLabel = mode === 'table'
-        ? ('db-' + (snap.tableTarget || 'after') + ' (t=' + (snap.tableTarget === 'before' ? snap.tBefore : snap.tAfter) + ')')
-        : ('tx-range (' + snap.tBefore + ', ' + snap.tAfter + ']');
-      footerSlot.textContent = targetLabel + ' · Showing ' + rows.length + ' of ' + container.total + ' datoms' +
-        (container.truncated > 0 ? ' (' + container.truncated + ' truncated — refine filter)' : '') +
-        ' · Click E or A to filter, click V to copy [e a v tx added]';
-      footerSlot.style.display = 'block';
     } else if (mode === 'query') {
       const qp = snap.queryProjection;
       if (!qp) {
-        tableWrap.innerHTML = '<div class="empty">Enter a Datalog query above (e.g. <code>[:find ?e ?v :where [?e :attr ?v]]</code> or <code>(d/q \'[:find ...] db)</code>) or click a starter query chip to project results and inspect the Index &amp; Clause Funnel.</div>';
+        tableWrap.innerHTML = '<div class="empty">Enter a Datalog query above (e.g. <code>[:find ?e ?v :where [?e :attr ?v]]</code> or <code>(d/q &#39;[:find ...] db)</code>) or click a starter query chip to project results and inspect the Index &amp; Clause Funnel.</div>';
         footerSlot.style.display = 'none';
         return;
       }

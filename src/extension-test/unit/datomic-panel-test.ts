@@ -1,4 +1,7 @@
 import * as expectLib from 'expect';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vm from 'vm';
 import {
   buildDatomicQueryClj,
   computeInlineDiffSegments,
@@ -60,7 +63,26 @@ describe('Datomic Datoms Table & Diff model', () => {
       expectLib
         .expect(extractDatalogQueryFromText('[:find ?e :where [?e :a ?v]]'))
         .toEqual({ query: '[:find ?e :where [?e :a ?v]]' });
+      expectLib
+        .expect(extractDatalogQueryFromText('(d/q credits-q (db) customer-id)'))
+        .toEqual({ query: '(d/q credits-q (db) customer-id)' });
       expectLib.expect(extractDatalogQueryFromText('(println "hello")')).toBeNull();
+    });
+
+    it('validates that the embedded Datomic Webview <script> has valid JavaScript syntax', () => {
+      const panelSrcPath = path.resolve(__dirname, '../../../src/datomic-panel.ts');
+      const panelSrc = fs.readFileSync(panelSrcPath, 'utf8');
+      const htmlMatch = panelSrc.match(/return `(<!DOCTYPE html>[\s\S]*?)`;/);
+      expectLib.expect(htmlMatch).not.toBeNull();
+      // Evaluate the template literal with dummy `webview.cspSource` and `nonce`
+      const renderedHtml = new Function(
+        'webview',
+        'nonce',
+        'return `' + htmlMatch![1] + '`;'
+      )({ cspSource: 'vscode-webview:' }, 'test-nonce');
+      const scriptMatch = renderedHtml.match(/<script[^>]*>([\s\S]*?)<\/script>/);
+      expectLib.expect(scriptMatch).not.toBeNull();
+      expectLib.expect(() => new vm.Script(scriptMatch![1])).not.toThrow();
     });
 
     it('parses EDN-quoted JSON strings returned by nREPL', () => {
